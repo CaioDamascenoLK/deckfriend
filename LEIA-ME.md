@@ -1,9 +1,14 @@
-# DeckFriend v0.7
+# DeckFriend
 
 Stream Deck caseiro: Arduino UNO + shield TFT 2.4" touch + um app no PC.
 
-> **Novo na v0.3:** o app grava o firmware no UNO sozinho e se atualiza sozinho pelo GitHub.
-> Pra configurar isso, siga o **PRIMEIRA-VEZ.md**.
+🇺🇸 [Read in English](README.md)
+
+![App do DeckFriend](docs/app-main-pt.png)
+
+![Passos de uma macro](docs/app-macro-steps-pt.png) ![Configurações](docs/app-settings-pt.png)
+
+> **Instalação:** baixe o instalador em [Releases](https://github.com/CaioDamascenoLK/deckfriend/releases). O app grava o firmware no UNO sozinho e se atualiza sozinho.
 
 ## 1. Gravar o UNO
 Pelo app: **Configurações > Firmware do UNO > Gravar firmware no UNO**. Na primeira vez ele baixa o arduino-cli, o pacote do UNO e as bibliotecas sozinho.
@@ -35,6 +40,9 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 - Até 4 páginas de 6 botões. Na tela, as setas da barra de cima trocam de página.
 - **Girar a tela**: escolha a orientação em Configurações, ou **segure o meio da barra de cima por 1,5 s** na própria tela pra girar 180°. Em pé vira 2x3.
 - Fechar a janela deixa o app na bandeja (perto do relógio). Pra sair, botão direito no ícone.
+
+### Idioma
+Em Configurações, **Idioma / Language**: português ou inglês (o app começa no idioma do Windows). As palavrinhas do deck ("voltar", "sair") também mudam.
 
 ### Botões vivos
 No editor, **"Botão vivo"** transforma o botão num mostrador que atualiza sozinho:

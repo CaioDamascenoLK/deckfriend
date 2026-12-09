@@ -24,8 +24,12 @@ let quitting = false;
 const cfgFile = () => path.join(app.getPath('userData'), 'deckfriend.json');
 const btn = (label, color, icon, action, toggle = false, repeat = false) => ({ label, color, icon, action, toggle, repeat });
 const empty = () => btn('', '#19c3b1', 0, { type: 'nada' });
+const sysEn = () => !String(app.getLocale() || '').toLowerCase().startsWith('pt');
 function defaultCfg() {
+  const en = sysEn();
+  const L = (pt, eng) => (en ? eng : pt);
   return {
+    lang: undefined,
     port: 'auto',
     rotation: 1,
     barMode: 'relogio',
@@ -39,16 +43,16 @@ function defaultCfg() {
     pages: [
       { buttons: [
         btn('Play', '#19c3b1', 1, { type: 'midia', key: 'playpause' }),
-        btn('Proxima', '#19c3b1', 2, { type: 'midia', key: 'next' }),
+        btn(L('Proxima', 'Next'), '#19c3b1', 2, { type: 'midia', key: 'next' }),
         btn('Vol +', '#f58d00', 4, { type: 'midia', key: 'volup' }, false, true),
         btn('Vol -', '#f58d00', 5, { type: 'midia', key: 'voldown' }, false, true),
-        btn('Mudo', '#c81421', 6, { type: 'midia', key: 'mute' }, true),
+        btn(L('Mudo', 'Mute'), '#c81421', 6, { type: 'midia', key: 'mute' }, true),
         btn('Mic', '#5865f2', 7, { type: 'atalho', keys: 'ctrl+shift+m' }, true)
       ] },
       { buttons: [
-        btn('Gravar', '#c81421', 9, { type: 'obs', op: 'gravar' }),
+        btn(L('Gravar', 'Record'), '#c81421', 9, { type: 'obs', op: 'gravar' }),
         btn('Live', '#9146ff', 10, { type: 'obs', op: 'live' }),
-        btn('Cena 1', '#3a4650', 11, { type: 'obs', op: 'cena', scene: 'Cena' }),
+        btn(L('Cena 1', 'Scene 1'), '#3a4650', 11, { type: 'obs', op: 'cena', scene: 'Cena' }),
         btn('VS Code', '#007acc', 15, { type: 'comando', cmd: 'code' }),
         btn('YouTube', '#ff0000', 12, { type: 'site', url: 'https://youtube.com' }),
         btn('Print', '#ffffff', 21, { type: 'atalho', keys: 'win+shift+s' })
@@ -81,6 +85,8 @@ function deckOrder() {
 const deckPageOf = cfgIdx => deckOrder().order.indexOf(cfgIdx);
 const buttonAt = gi => { const o = deckOrder().order; const p = cfg.pages[o[Math.floor(gi / PER_PAGE)]]; return p && p.buttons[gi % PER_PAGE]; };
 
+const langOf = () => cfg && cfg.lang ? cfg.lang : (sysEn() ? 'en' : 'pt');
+const TT = (pt, en) => (langOf() === 'en' ? en : pt);
 function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
 const log = (text, kind = 'info') => send('log', { text, kind, t: Date.now() });
 
@@ -666,6 +672,7 @@ function sendConfig() {
   queueLine('Z,' + Math.max(0, Math.min(120, cfg.sleepMin | 0)));
   for (const [i, v] of lit) queueLine(`S,${i},${v ? 1 : 0}`);
   queueLine('O,' + ((cfg.rotation | 0) & 3));
+  if ((serial.fwVersion || 0) >= 14) queueLine('I,' + (langOf() === 'en' ? 1 : 0));
   queueLine('D');
   sendBar();
 }
@@ -687,7 +694,7 @@ function sendBar(force = true) {
 
 function status() {
   send('status', { connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing, screen: serial.screen });
-  if (tray) tray.setToolTip(serial.ready ? `DeckFriend: conectado em ${serial.path}` : 'DeckFriend: procurando o UNO…');
+  if (tray) tray.setToolTip(serial.ready ? TT(`DeckFriend: conectado em ${serial.path}`, `DeckFriend: connected on ${serial.path}`) : TT('DeckFriend: procurando o UNO…', 'DeckFriend: looking for the UNO…'));
 }
 
 async function pickPort() {
@@ -925,7 +932,9 @@ setInterval(async () => {
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('cfg:get', () => cfg);
 ipcMain.handle('cfg:set', (e, c) => {
+  const langChanged = c.lang !== (cfg && cfg.lang);
   cfg = c;
+  if (langChanged && tray) { tray.setContextMenu(trayMenu()); status(); }
   stopAnims();
   saveCfg();
   applyObsLit();
@@ -984,7 +993,7 @@ function setupUpdater() {
   autoUpdater.on('update-downloaded', i => {
     setUpdate({ state: 'pronto', version: i.version });
     log(`DeckFriend ${i.version} pronto. Reinicie pra usar.`, 'ok');
-    if (tray) tray.displayBalloon && tray.displayBalloon({ title: 'DeckFriend', content: `A versão ${i.version} está pronta. Abra o app pra reiniciar.` });
+    if (tray) tray.displayBalloon && tray.displayBalloon({ title: 'DeckFriend', content: TT(`A versão ${i.version} está pronta. Abra o app pra reiniciar.`, `Version ${i.version} is ready. Open the app to restart.`) });
   });
   autoUpdater.on('error', e => { setUpdate({ state: 'erro' }); console.warn('update', e.message); });
   const check = () => autoUpdater.checkForUpdates().catch(() => {});
@@ -1035,14 +1044,17 @@ function createWindow(hidden) {
 }
 function createTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'src', 'icon32.png')));
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Abrir DeckFriend', click: showWindow },
-    { label: 'Reconectar o UNO', click: () => { disconnect(); setTimeout(connect, 500); } },
-    { type: 'separator' },
-    { label: 'Sair', click: () => { quitting = true; app.quit(); } }
-  ]));
+  tray.setContextMenu(trayMenu());
   tray.on('click', showWindow);
   status();
+}
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: TT('Abrir DeckFriend', 'Open DeckFriend'), click: showWindow },
+    { label: TT('Reconectar o UNO', 'Reconnect the UNO'), click: () => { disconnect(); setTimeout(connect, 500); } },
+    { type: 'separator' },
+    { label: TT('Sair', 'Quit'), click: () => { quitting = true; app.quit(); } }
+  ]);
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();

@@ -17,7 +17,7 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 13
+#define FW_VERSION 14
 #define BAUD 500000  // 500k. (A 1M, os ~0,7 ms da leitura do touch já bastavam pra transbordar a caixa de 63 bytes.)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
@@ -60,6 +60,7 @@ TouchScreen ts(XP, YP, XM, YM, 300);
 #define EE_BRIGHT 1001
 #define EE_SLEEP 1002
 #define EE_NAV 1003
+#define EE_LANG 1004
 #define BTN_SIZE 16  // cor(2) + icone(1) + flags(1) + texto(12)
 #define FLAG_REPEAT 1  // segurar repete
 #define FLAG_FULL 2    // imagem ocupa o botão inteiro
@@ -82,6 +83,7 @@ uint8_t parentPage = 0; // de onde a pasta foi aberta
 uint8_t bright = 100;   // brilho por software (%)
 uint8_t sleepMin = 0;   // minutos sem toque até apagar (0 = nunca)
 bool sleeping = false;
+uint8_t lang = 0;  // 0 = português, 1 = inglês (I,n)
 
 // modo touchpad: a tela vira um touchpad pro mouse do PC (J,1 entra / J,0 sai)
 bool padMode = false;
@@ -336,7 +338,7 @@ void drawPadScreen() {
   tft.setTextColor(px(0xFFFF));
   tft.fillTriangle(16, BAR_H / 2, 26, BAR_H / 2 - 7, 26, BAR_H / 2 + 7, px(0xFFFF));
   tft.setCursor(32, BAR_H / 2 - 3);
-  tft.print(F("sair"));
+  tft.print(lang ? F("exit") : F("sair"));
   tft.setCursor(W / 2 - 24, BAR_H / 2 - 3);
   tft.print(F("Touchpad"));
   tft.drawRoundRect(4, BAR_H + 4, W - PAD_STRIP - 12, H - BAR_H - 8, 10, px(C_MUTED));
@@ -346,7 +348,7 @@ void drawPadScreen() {
   tft.fillTriangle(sx, my + 30, sx - 7, my + 20, sx + 7, my + 20, px(C_MUTED));
   tft.setTextColor(px(C_MUTED));
   tft.setCursor(14, H - 18);
-  tft.print(F("toque = clique  |  segurar = direito"));
+  tft.print(lang ? F("tap = click  |  hold = right click") : F("toque = clique  |  segurar = direito"));
 }
 
 void drawBar() {
@@ -361,7 +363,7 @@ void drawBar() {
   if (inFolder()) {  // pasta: "voltar" no lugar das bolinhas
     tft.setTextColor(px(C_MUTED));
     tft.setCursor(32, BAR_H / 2 - 3);
-    tft.print(F("voltar"));
+    tft.print(lang ? F("back") : F("voltar"));
   } else if (nav > 1) {
     int dx = W / 2 - (nav - 1) * 6;
     for (uint8_t p = 0; p < nav; p++) {
@@ -624,7 +626,7 @@ void handleTouch() {
 
 // =====================================================================
 //  Serial (protocolo com o app do PC)
-//  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | J,0/1 touchpad | V,notificacao | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
+//  PC -> UNO:  H | K | I,idioma | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | J,0/1 touchpad | V,notificacao | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
 //  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre,id_tela | T,x,y / U (touchpad) | J,0 (saiu) | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
@@ -710,6 +712,11 @@ void handleLine(char* s) {
       notifBlinkAt = millis();
       if (!padMode) drawBanner(true);
       break;
+    case 'I': {  // idioma das palavras do deck
+      uint8_t l = atoi(a) ? 1 : 0;
+      if (l != lang) { lang = l; EEPROM.update(EE_LANG, l); }
+      break;
+    }
     case 'Q':  // apagar / acender agora
       if (sleeping) wake();
       else goSleep();
@@ -833,6 +840,7 @@ void setup() {
   tft.fillScreen(C_BG);
   uint8_t b = EEPROM.read(EE_BRIGHT);
   bright = (b >= 10 && b <= 100) ? b : 100;
+  lang = EEPROM.read(EE_LANG) == 1 ? 1 : 0;
   uint8_t z = EEPROM.read(EE_SLEEP);
   sleepMin = (z <= 120) ? z : 0;
   lastActivity = millis();

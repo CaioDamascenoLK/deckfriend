@@ -7,6 +7,10 @@
   const MAX_PAGES = 8; // páginas + pastas
 
   let cfg = await deck.getCfg();
+  // idioma: o que estiver salvo, senão o do Windows
+  const autoLang = String(navigator.language || '').toLowerCase().startsWith('pt') ? 'pt' : 'en';
+  window.I18N.setLang(cfg.lang || autoLang);
+  const T = s => window.I18N.tr(s);
   let page = 0;
   let sel = 0;
   let lit = new Map(await deck.litGet());
@@ -235,25 +239,26 @@
   const DICE = [4, 6, 8, 10, 12, 20, 100];
   const isLive = b => !!(b && b.live && b.live.type);
   const liveState = { data: { cpu: 0, ram: 0, music: null }, dice: new Map(), lastKey: new Map(), deckCi: null };
-  const DIAS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+  const DIAS = window.I18N.lang === 'en' ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
   function liveContent(b, ci, s) {
     const L = b.live, d = liveState.data;
     const lbl = b.label;
     if (L.type === 'relogio') {
       const t = new Date();
-      return { top: lbl || DIAS[t.getDay()] + ' ' + String(t.getDate()).padStart(2, '0') + '/' + String(t.getMonth() + 1).padStart(2, '0'), big: String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') };
+      const dd = String(t.getDate()).padStart(2, '0'), mm = String(t.getMonth() + 1).padStart(2, '0');
+      return { top: lbl || DIAS[t.getDay()] + ' ' + (window.I18N.lang === 'en' ? mm + '/' + dd : dd + '/' + mm), big: String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') };
     }
     if (L.type === 'cpu') return { top: lbl || 'CPU', big: d.cpu + '%', bar: d.cpu / 100 };
     if (L.type === 'ram') return { top: lbl || 'RAM', big: d.ram + '%', bar: d.ram / 100, sub: d.ramUsedGb ? d.ramUsedGb.toFixed(1) + ' / ' + Math.round(d.ramTotalGb) + ' GB' : '' };
     if (L.type === 'musica') {
       const m = d.music;
-      if (!m || !m.title) return { top: lbl || '♪', mid: 'Nada tocando' };
+      if (!m || !m.title) return { top: lbl || '♪', mid: T('Nada tocando') };
       return { top: (m.playing ? '▶ ' : '❚❚ ') + (lbl || ''), mid: m.title, sub: m.artist || '' };
     }
     if (L.type === 'dado') {
       const v = liveState.dice.get(ci + ':' + s);
-      return { top: lbl || 'd' + (L.sides || 20), big: v == null ? '?' : String(v), sub: v == null ? 'toque pra rolar' : 'd' + (L.sides || 20) };
+      return { top: lbl || 'd' + (L.sides || 20), big: v == null ? '?' : String(v), sub: v == null ? T('toque pra rolar') : 'd' + (L.sides || 20) };
     }
     return { big: '?' };
   }
@@ -1021,6 +1026,8 @@
     $('#notifApps').value = cfg.notif.apps || '';
     $('#padSpeed').value = cfg.padSpeed || 3;
   }
+  $('#lang').value = window.I18N.lang;
+  $('#lang').onchange = async e => { cfg.lang = e.target.value; await deck.setCfg(cfg); location.reload(); };
   $('#rotation').onchange = e => { cfg.rotation = Number(e.target.value); save(); renderDevice(); };
   $('#barMode').onchange = e => { cfg.barMode = e.target.value; save(); renderSettings(); renderDevice(); };
   $('#barText').oninput = e => { cfg.barText = e.target.value; save(); renderDevice(); };
