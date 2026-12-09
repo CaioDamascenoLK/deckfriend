@@ -124,7 +124,12 @@ async function flash(port, say) {
   await fsp.mkdir(dir, { recursive: true });
   await fsp.writeFile(path.join(dir, 'DeckFriend_UNO.ino'), fs.readFileSync(SKETCH, 'utf8'));  // lê de dentro do app empacotado
   say(`\nCompilando e gravando em ${port}…\n`);
-  const r = await run(cli, ['compile', '--fqbn', 'arduino:avr:uno', '--upload', '-p', port, dir], say);
+  // caixa de entrada da serial maior (64 -> 256 bytes): imagens e GIFs vão em pedaços 4x maiores
+  const flags = '-DSERIAL_RX_BUFFER_SIZE=256';
+  const r = await run(cli, ['compile', '--fqbn', 'arduino:avr:uno',
+    '--build-property', 'compiler.cpp.extra_flags=' + flags,
+    '--build-property', 'compiler.c.extra_flags=' + flags,
+    '--upload', '-p', port, dir], say);
   if (r.code !== 0) {
     if (/not in sync|not responding|stk500/i.test(r.out)) throw new Error('O UNO não respondeu. Confira o cabo e se a porta está certa.');
     if (/Access is denied|busy|Permission denied/i.test(r.out)) throw new Error('A porta está ocupada. Feche a Arduino IDE ou outro monitor serial.');

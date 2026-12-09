@@ -17,8 +17,15 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 4
+#define FW_VERSION 5
 #define BAUD 500000  // 4x mais rápido que 115200 (o UNO aguenta: divisão exata em 16 MHz)
+
+// O app compila com SERIAL_RX_BUFFER_SIZE=256 (caixa de entrada maior = imagens em pedaços maiores).
+// Gravando pela Arduino IDE fica no padrão de 64, e o app se ajusta sozinho.
+#ifndef SERIAL_RX_BUFFER_SIZE
+#define SERIAL_RX_BUFFER_SIZE 64
+#endif
+#define CHUNK (SERIAL_RX_BUFFER_SIZE - 4)
 
 MCUFRIEND_kbv tft;
 
@@ -89,7 +96,7 @@ int binX = 0, binY = 0;
 uint16_t binPx = 0;
 uint8_t trip[3];
 uint8_t tripN = 0;
-uint8_t chunkN = 0;
+uint16_t chunkN = 0;
 bool binShow = false;
 unsigned long binLast = 0;
 #define ICON_IMG 255
@@ -597,7 +604,7 @@ void handleTouch() {
 //  PC -> UNO:  H | K | N,pags | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
-//  UNO -> PC:  R (ligou) | DECK,1,6,4,versao | A (ok) | a (manda mais 60 bytes) | P,i (apertou)
+//  UNO -> PC:  R (ligou) | DECK,1,6,4,versao,pedaco | A (ok) | a (manda mais um pedaço) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
 void handleLine(char* s) {
@@ -612,7 +619,9 @@ void handleLine(char* s) {
       Serial.print(',');
       Serial.print(MAX_PAGES);
       Serial.print(',');
-      Serial.println(FW_VERSION);
+      Serial.print(FW_VERSION);
+      Serial.print(',');
+      Serial.println(CHUNK);
       return;
     case 'K':
       return;
@@ -692,7 +701,7 @@ void handleSerial() {
       binLeft--;
       chunkN++;
       if (!binLeft) Serial.println('A');               // terminou a imagem
-      else if (chunkN == 60) { chunkN = 0; Serial.println('a'); }  // pode mandar mais
+      else if (chunkN == CHUNK) { chunkN = 0; Serial.println('a'); }  // pode mandar mais
       continue;
     }
     char c = Serial.read();

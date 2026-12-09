@@ -261,38 +261,47 @@ function framesOf(b) {
   return list;
 }
 
-// codifica um quadro; com "prev", pixels iguais viram pulo
-function encodeFrame(cur, prev) {
+// Codifica um quadro em RLE. Com "prev" (o que já está na tela), pixels iguais viram pulo.
+// tol > 0 deixa "quase igual" contar como igual: GIF com pontilhado fica muito mais leve,
+// e a diferença na telinha de 2.4" não aparece. Devolve também o que vai ficar na tela.
+function near(a, b, t) {
+  if (a === b) return true;
+  if (!t) return false;
+  const dr = Math.abs((a >> 11) - (b >> 11));
+  const dg = Math.abs(((a >> 5) & 63) - ((b >> 5) & 63));
+  const db = Math.abs((a & 31) - (b & 31));
+  return dr <= t && dg <= t * 2 && db <= t;
+}
+function encodeFrame(cur, prev, tol = 0) {
+  const n = cur.length;
+  const shown = prev ? Uint16Array.from(prev) : new Uint16Array(n);
   const out = [];
   let i = 0;
-  const n = cur.length;
   while (i < n) {
-    if (prev && cur[i] === prev[i]) {
+    if (prev && near(cur[i], prev[i], tol)) {
       let k = i;
-      while (k < n && cur[k] === prev[k] && k - i < 65535) k++;
+      while (k < n && near(cur[k], prev[k], tol) && k - i < 65535) k++;
+      if (k >= n) break; // pulo até o fim: não precisa mandar
       const len = k - i;
-      if (k < n) out.push(0, len >> 8, len & 255); // pulo no fim não precisa mandar
-      else return Buffer.from(out);
+      out.push(0, len >> 8, len & 255);
       i = k;
     } else {
       const c = cur[i];
       let k = i;
-      while (k < n && cur[k] === c && k - i < 255 && !(prev && cur[k] === prev[k] && k > i)) k++;
+      while (k < n && k - i < 255 && near(cur[k], c, tol) && !(prev && k > i && near(cur[k], prev[k], tol))) { shown[k] = c; k++; }
       out.push(k - i, c >> 8, c & 255);
       i = k;
     }
   }
-  return Buffer.from(out);
+  return { buf: Buffer.from(out), shown };
 }
 
 function queueImage(gi, b, data) {
   if (!data.length) return; // nada mudou nesse quadro
   const id = ++imgSeq;
+  const chunk = serial.chunk || 60;
   queueLine(`X,${gi},${b.imgW},${b.imgH},${data.length},${b.imgMode === 'full' ? 1 : 0}`, id);
-  for (let o = 0; o < data.length; o += 60) serial.queue.push({ bin: data.subarray(o, o + 60), img: id, gi });
-  // marca o último pedaço pra saber quando o quadro terminou
-  const lastChunk = serial.queue[serial.queue.length - 1];
-  if (lastChunk) lastChunk.last = true;
+  for (let o = 0; o < data.length; o += chunk) serial.queue.push({ bin: data.subarray(o, o + chunk), img: id, gi });
   pump();
 }
 const imgPending = gi => serial.queue.some(it => it.gi === gi && it.bin);
@@ -312,22 +321,25 @@ function sendImages(pg) {
     const frames = framesOf(b);
     if (!frames) return;
     const gi = pg * PER_PAGE + s;
-    queueImage(gi, b, encodeFrame(frames[0], null));
-    if (frames.length < 2) return;
-    // GIF: manda só o que muda de um quadro pro outro
-    const a = { idx: 0, last: frames[0], timer: null };
+    const multi = frames.length > 1;
+    const first = encodeFrame(frames[0], null, multi ? 1 : 0);
+    queueImage(gi, b, first.buf);
+    if (!multi) return;
+    // GIF: manda só o que muda; se o quadro anterior ainda está indo, tenta de novo em 8 ms
+    const a = { idx: 0, shown: first.shown, timer: null, due: Date.now() + Math.max(40, b.imgFrames[0].d || 100) };
     anims.set(gi, a);
     const tick = () => {
       if (!serial.ready || anims.get(gi) !== a) return;
-      if (!imgPending(gi)) { // se o quadro anterior ainda não chegou, espera (não acumula atraso)
-        a.idx = (a.idx + 1) % frames.length;
-        const f = frames[a.idx];
-        queueImage(gi, b, encodeFrame(f, a.last));
-        a.last = f;
-      }
-      a.timer = setTimeout(tick, Math.max(70, (b.imgFrames[a.idx] && b.imgFrames[a.idx].d) || 100));
+      const now = Date.now();
+      if (imgPending(gi) || now < a.due) { a.timer = setTimeout(tick, imgPending(gi) ? 8 : Math.max(1, a.due - now)); return; }
+      a.idx = (a.idx + 1) % frames.length;
+      const r = encodeFrame(frames[a.idx], a.shown, 2);
+      queueImage(gi, b, r.buf);
+      a.shown = r.shown;
+      a.due = now + Math.max(40, (b.imgFrames[a.idx] && b.imgFrames[a.idx].d) || 100);
+      a.timer = setTimeout(tick, 8);
     };
-    a.timer = setTimeout(tick, Math.max(70, b.imgFrames[0].d || 100));
+    a.timer = setTimeout(tick, 8);
   });
   pump();
 }
@@ -447,6 +459,7 @@ function onLine(raw) {
     const wasReady = serial.ready;
     serial.ready = true;
     serial.fwVersion = Number(l.split(',')[4]) || 2;  // a v0.2 não mandava a versão
+    serial.chunk = Number(l.split(',')[5]) || 60;     // tamanho do pedaço que o UNO aguenta
     serial.quiet = false;
     if (serial.fwVersion < fw.bundledVersion()) log(`O deck está com o firmware ${serial.fwVersion}; tem o ${fw.bundledVersion()} pra gravar.`, 'warn');
     status();
