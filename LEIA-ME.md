@@ -77,7 +77,7 @@ No editor, **"Escolher imagem ou GIF…"** (ou arraste o arquivo direto em cima 
 - **Pintar só o formato** deixa a logo branca ou preta, no estilo dos ícones.
 - **GIF**: anima no deck. Só a parte que muda entre os quadros vai pela serial, então GIF de ícone com fundo parado roda liso; no botão inteiro fica mais devagar.
 
-O UNO não tem memória pra guardar imagens, então o app manda pela serial sempre que a página aparece (a 1.000.000 baud desde a v0.6). O cartão **Atividade** mostra quantos quadros por segundo o GIF está fazendo. Com o app fechado, os botões de imagem aparecem só com o nome.
+O UNO não tem memória pra guardar imagens, então o app manda pela serial sempre que a página aparece (a 500000 baud). O cartão **Atividade** mostra quantos quadros por segundo o GIF está fazendo. Com o app fechado, os botões de imagem aparecem só com o nome.
 
 ### Segurar repete
 Marque **"Segurar repete"** (Vol + e Vol - já vêm assim): o botão dispara na hora e, se você segurar, repete umas 8 vezes por segundo até soltar.

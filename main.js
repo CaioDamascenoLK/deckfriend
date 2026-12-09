@@ -343,7 +343,19 @@ function queueLine(l, img) {
 // "janela" pedaços sem esperar (o UNO tem caixa pra isso), e cada um volta como "a" (ou "A" no último).
 function armTimer() {
   clearTimeout(serial.timer);
-  if (serial.waitLine || serial.inflight) serial.timer = setTimeout(() => { serial.waitLine = false; serial.inflight = 0; pump(); }, 800);
+  // O UNO desiste de uma imagem travada em 1,5 s. Então o PC espera mais que isso (2,5 s) e,
+  // se nada respondeu, assume que perdeu a sincronia: limpa a fila e manda tudo de novo.
+  if (serial.waitLine || serial.inflight) serial.timer = setTimeout(resync, 2500);
+}
+function resync() {
+  serial.waitLine = false;
+  serial.inflight = 0;
+  serial.queue = [];
+  stopAnims();
+  if (!serial.port) return;
+  log('O deck parou de responder; reenviando a configuração…', 'warn');
+  serial.needConfig = true;
+  serial.port.write('\nH\n'); // \n limpa qualquer linha pela metade; o DECK de volta dispara o sendConfig
 }
 function pump() {
   if (!serial.port) return;
@@ -613,7 +625,7 @@ async function pickPort() {
 }
 
 // o firmware 4+ usa 500000; o antigo usa 115200 (pra conseguir conversar e oferecer a atualização)
-const BAUDS = [1000000, 500000, 115200]; // firmware 9+, 4..8, antigo
+const BAUDS = [500000, 1000000, 115200]; // firmware 10+ e 4..8 | firmware 9 | antigo
 let baudIdx = 0;
 let connecting = false;
 async function connect() {

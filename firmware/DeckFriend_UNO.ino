@@ -17,8 +17,8 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 9
-#define BAUD 1000000  // 1 Mbaud: divisão exata em 16 MHz (o chip USB do UNO aguenta)
+#define FW_VERSION 10
+#define BAUD 500000  // 500k. (A 1M, os ~0,7 ms da leitura do touch já bastavam pra transbordar a caixa de 63 bytes.)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
 // o firmware tem uma caixa própria (LBUF) e vai passando os bytes pra ela enquanto desenha.
@@ -376,7 +376,9 @@ void drawLit(uint8_t s) {
   if (!label[0] && !icon) return;
   bool on = isLit(gi);
   tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, on ? px(0xFFFF) : C_BG);
+  pullSerial();
   tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, on ? px(0xFFFF) : C_BG);
+  pullSerial();
   if (!(btnFlags(gi) & FLAG_FULL)) tft.fillCircle(x + w - 11, y + 11, 5, on ? px(C_ON) : px(color));
 }
 
@@ -392,13 +394,18 @@ void drawPress(uint8_t s, bool on) {
   if (btnFlags(gi) & FLAG_FULL) {  // imagem no botão todo: não dá pra desenhar por dentro
     uint16_t r = on ? px(C_ACCENT) : (isLit(gi) ? px(0xFFFF) : C_BG);
     tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, r);
+    pullSerial();
     tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, r);
+    pullSerial();
     return;
   }
   uint16_t c = on ? (isLight(color) ? 0x0000 : px(0xFFFF)) : px(color);
   tft.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 8, c);
+  pullSerial();
   tft.drawRoundRect(x + 3, y + 3, w - 6, h - 6, 7, c);
+  pullSerial();
   tft.drawRoundRect(x + 4, y + 4, w - 8, h - 8, 6, c);
+  pullSerial();
 }
 
 void drawButton(uint8_t s) {
@@ -523,7 +530,9 @@ void imageRun() {
 //  Touch
 // =====================================================================
 bool readTouch(int &x, int &y) {
+  pullSerial();  // a leitura do touch trava ~0,7 ms: esvazia a caixa antes e depois
   TSPoint p = ts.getPoint();
+  pullSerial();
   pinMode(YP, OUTPUT);
   pinMode(XM, OUTPUT);
   if (p.z < MINPRESSURE || p.z > MAXPRESSURE) return false;
@@ -796,6 +805,8 @@ void handleLine(char* s) {
       uint16_t len = tok ? (uint16_t)strtoul(tok, NULL, 10) : 0;
       tok = strtok(NULL, ",");
       uint8_t mode = tok ? atoi(tok) : 0;
+      // tamanho absurdo = byte perdido no caminho: consome os bytes mas não desenha nada
+      if (w > 120 || h > 120 || (uint32_t)w * h > 12000UL) { w = 0; h = 0; }
       startImage(i, w, h, len, mode);
       break;
     }
