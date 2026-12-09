@@ -139,3 +139,5 @@ main { flex: 1; display: flex; min-height: 0; }
 .step > .row { margin-bottom: 6px; }
 .step .field { margin-bottom: 6px; }
 #brightness { accent-color: var(--accent); padding: 0; border: 0; background: none; width: 100%; }
+
+#animStats:empty { display: none; }

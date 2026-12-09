@@ -31,5 +31,10 @@ contextBridge.exposeInMainWorld('deck', {
   updateInstall: () => inv('update:install'),
   onUpdate: on('update'),
   foregroundApp: () => inv('apps:foreground'),
-  openApps: () => inv('apps:open')
+  openApps: () => inv('apps:open'),
+  liveFrame: f => inv('live:frame', f),
+  onLiveData: on('live:data'),
+  onLiveRefresh: on('live:refresh'),
+  onLiveRoll: on('live:roll'),
+  onAnimStats: on('anim:stats')
 });

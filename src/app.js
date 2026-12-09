@@ -216,6 +216,131 @@
     return pic + (b.label ? `<div class="flabel">${esc(b.label)}</div>` : '');
   }
 
+
+  // ---------------------------------------------------------- botões vivos
+  // Relógio, CPU, RAM, música e dado: desenhados aqui num canvas e mandados pro deck como imagem.
+  const LIVE_TYPES = [['', 'Não (botão normal)'], ['relogio', 'Relógio'], ['cpu', 'Uso da CPU'], ['ram', 'Uso da RAM'], ['musica', 'Música tocando (Windows)'], ['dado', 'Dado de RPG']];
+  const DICE = [4, 6, 8, 10, 12, 20, 100];
+  const isLive = b => !!(b && b.live && b.live.type);
+  const liveState = { data: { cpu: 0, ram: 0, music: null }, dice: new Map(), lastKey: new Map(), deckCi: null };
+  const DIAS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+
+  function liveContent(b, ci, s) {
+    const L = b.live, d = liveState.data;
+    const lbl = b.label;
+    if (L.type === 'relogio') {
+      const t = new Date();
+      return { top: lbl || DIAS[t.getDay()] + ' ' + String(t.getDate()).padStart(2, '0') + '/' + String(t.getMonth() + 1).padStart(2, '0'), big: String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') };
+    }
+    if (L.type === 'cpu') return { top: lbl || 'CPU', big: d.cpu + '%', bar: d.cpu / 100 };
+    if (L.type === 'ram') return { top: lbl || 'RAM', big: d.ram + '%', bar: d.ram / 100, sub: d.ramUsedGb ? d.ramUsedGb.toFixed(1) + ' / ' + Math.round(d.ramTotalGb) + ' GB' : '' };
+    if (L.type === 'musica') {
+      const m = d.music;
+      if (!m || !m.title) return { top: lbl || '♪', mid: 'Nada tocando' };
+      return { top: (m.playing ? '▶ ' : '❚❚ ') + (lbl || ''), mid: m.title, sub: m.artist || '' };
+    }
+    if (L.type === 'dado') {
+      const v = liveState.dice.get(ci + ':' + s);
+      return { top: lbl || 'd' + (L.sides || 20), big: v == null ? '?' : String(v), sub: v == null ? 'toque pra rolar' : 'd' + (L.sides || 20) };
+    }
+    return { big: '?' };
+  }
+
+  function fitText(g, text, maxW, size, weight = 'bold') {
+    let sz = size;
+    do { g.font = `${weight} ${sz}px "Segoe UI", sans-serif`; sz--; } while (g.measureText(text).width > maxW && sz > 8);
+  }
+  function wrap2(g, text, maxW) {
+    const words = String(text).split(/\s+/);
+    const lines = [''];
+    for (const w of words) {
+      const t = lines[lines.length - 1] ? lines[lines.length - 1] + ' ' + w : w;
+      if (g.measureText(t).width <= maxW || !lines[lines.length - 1]) lines[lines.length - 1] = t;
+      else if (lines.length < 2) lines.push(w);
+      else { lines[1] = lines[1].replace(/.?$/, '…'); break; }
+    }
+    return lines;
+  }
+
+  function drawLiveCanvas(b, ci, s) {
+    const { w: W, h: H } = cellDims();
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const g = c.getContext('2d');
+    const fg = fgFor(b.color);
+    g.fillStyle = b.color;
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const k = liveContent(b, ci, s);
+    if (k.top) { fitText(g, k.top, W - 12, 13, '600'); g.globalAlpha = 0.8; g.fillText(k.top, W / 2, 14); g.globalAlpha = 1; }
+    if (k.big) { fitText(g, k.big, W - 10, k.big.length > 3 ? 30 : 40); g.fillText(k.big, W / 2, H / 2 + 2); }
+    if (k.mid) {
+      g.font = 'bold 14px "Segoe UI", sans-serif';
+      const lines = wrap2(g, k.mid, W - 10);
+      lines.forEach((ln, i) => g.fillText(ln, W / 2, H / 2 - (lines.length - 1) * 8 + i * 17));
+    }
+    if (k.sub) { fitText(g, k.sub, W - 10, 11, '500'); g.globalAlpha = 0.75; g.fillText(k.sub, W / 2, H - (k.bar != null ? 22 : 12)); g.globalAlpha = 1; }
+    if (k.bar != null) {
+      const bw = W - 20, by = H - 13;
+      g.globalAlpha = 0.3;
+      g.fillRect(10, by, bw, 6);
+      g.globalAlpha = 1;
+      g.fillStyle = k.bar > 0.85 ? '#ff4040' : fg;
+      g.fillRect(10, by, Math.max(2, bw * Math.min(1, k.bar)), 6);
+    }
+    return { c, W, H, key: JSON.stringify(k) + b.color + W };
+  }
+
+  function canvasRle(c, W, H) {
+    const d = c.getContext('2d').getImageData(0, 0, W, H).data;
+    const px = new Uint16Array(W * H);
+    const R = 10;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const cx = x < R ? R : x >= W - R ? W - R - 1 : x;
+      const cy = y < R ? R : y >= H - R ? H - R - 1 : y;
+      if ((x - cx) ** 2 + (y - cy) ** 2 > R * R) { px[i] = 0; continue; }
+      px[i] = ((d[i * 4] >> 3) << 11) | ((d[i * 4 + 1] >> 2) << 5) | (d[i * 4 + 2] >> 3);
+    }
+    return rleB64(px);
+  }
+
+  async function updateLive(force) {
+    const ci = liveState.deckCi;
+    if (ci == null || !connected || !cfg.pages[ci]) return;
+    for (const [s, b] of cfg.pages[ci].buttons.entries()) {
+      if (!isLive(b)) continue;
+      const k = ci + ':' + s;
+      const r = drawLiveCanvas(b, ci, s);
+      if (!force && liveState.lastKey.get(k) === r.key) continue;
+      liveState.lastKey.set(k, r.key);
+      await deck.liveFrame({ ci, s, w: r.W, h: r.H, rle: canvasRle(r.c, r.W, r.H) });
+    }
+  }
+  setInterval(() => { updateLive(false); if (cfg.pages[page] && cfg.pages[page].buttons.some(isLive)) renderDevice(); }, 1000);
+  deck.onLiveData(d => { liveState.data = Object.assign(liveState.data, d); });
+  deck.onLiveRefresh(ci => { liveState.deckCi = ci; liveState.lastKey.clear(); updateLive(true); });
+  deck.onLiveRoll(async ({ ci, s, value, sides }) => {
+    const k = ci + ':' + s;
+    for (let n = 0; n < 5; n++) { // animação: números aleatórios antes do resultado
+      liveState.dice.set(k, 1 + Math.floor(Math.random() * sides));
+      await updateLive(false);
+      if (ci === page) renderDevice();
+      await new Promise(r => setTimeout(r, 70));
+    }
+    liveState.dice.set(k, value);
+    await updateLive(false);
+    if (ci === page) renderDevice();
+  });
+  deck.onAnimStats(st => {
+    const el = $('#animStats');
+    if (!el) return;
+    el.textContent = st ? `GIF: ${st.fps} quadros/s · ${st.bytes} bytes/quadro${st.gifs > 1 ? ' · ' + st.gifs + ' GIFs' : ''}` : '';
+  });
+
   // ---------------------------------------------------------- pré-visualização
   function renderPages() {
     const box = $('#pages');
@@ -334,7 +459,7 @@
     cfg.pages[page].buttons.forEach((b, s) => {
       const gi = deckGi(page, s);
       const cell = document.createElement('div');
-      const used = b.label || b.icon || b.imgSrc;
+      const used = b.label || b.icon || b.imgSrc || isLive(b);
       cell.className = 'cell' + (used ? '' : ' empty') + (s === sel ? ' sel' : '') + (lit.get(gi) ? ' lit' : '');
       cell.draggable = true;
       if (used) {
@@ -343,7 +468,8 @@
         cell.style.color = fg;
         cell.style.setProperty('--bg', b.color);
         const label = ascii(b.label).slice(0, 11);
-        if (b.imgSrc && b.imgMode === 'full') cell.innerHTML = fullHtml(b, fg);
+        if (isLive(b)) cell.innerHTML = `<img class="full" src="${drawLiveCanvas(b, page, s).c.toDataURL()}" alt="">`;
+        else if (b.imgSrc && b.imgMode === 'full') cell.innerHTML = fullHtml(b, fg);
         else cell.innerHTML = iconHtml(b, fg) + (label ? `<div class="lbl${label.length > 7 ? ' small' : ''}">${esc(label)}</div>` : '');
       }
       cell.onclick = () => { sel = s; renderDevice(); renderEditor(); };
@@ -562,6 +688,19 @@
     crow.append(color, sw);
     ed.append(field('Cor', crow));
 
+    // botão vivo
+    const liveSel = select(LIVE_TYPES, (b.live && b.live.type) || '', v => {
+      b.live = v ? { type: v, sides: (b.live && b.live.sides) || 20 } : null;
+      if (v === 'musica' && (!b.action || b.action.type === 'nada')) b.action = { type: 'midia', key: 'playpause' };
+      changed();
+    });
+    ed.append(field('Botão vivo (mostra informação na tela)', liveSel));
+    if (isLive(b)) {
+      if (b.live.type === 'dado') ed.append(field('Dado', select(DICE.map(n => [String(n), 'd' + n]), String(b.live.sides || 20), v => { b.live.sides = Number(v); changed(); }), 'Tocar no botão rola o dado (no lugar da ação).'));
+      if (b.live.type === 'musica') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Mostra o que está tocando no Windows (Spotify, YouTube, etc). Dica: deixe a ação como Play/Pause.' }));
+      ed.append(Object.assign(document.createElement('div'), { className: 'muted small', textContent: 'O nome do botão (se tiver) aparece pequeno em cima. Atualiza sozinho uma vez por segundo.' }));
+    }
+
     const icons = document.createElement('div');
     icons.className = 'icons';
     for (const [id, name] of window.DECK_ICONS) {
@@ -572,7 +711,7 @@
       ib.onclick = e => { e.preventDefault(); b.icon = id; b.imgSrc = null; changed(); };
       icons.append(ib);
     }
-    ed.append(field('Ícone', icons));
+    if (!isLive(b)) ed.append(field('Ícone', icons));
 
     // imagem própria
     const imgBox = document.createElement('div');
@@ -640,11 +779,13 @@
       imgBox.append(tl);
       if (isGif(b.imgSrc)) imgBox.append(Object.assign(document.createElement('div'), { className: 'note', textContent: mode === 'full' ? 'GIF no botão inteiro anima mais devagar (é muito pixel pra serial). Como ícone fica bem mais fluido.' : 'Só a parte que muda de um quadro pro outro vai pro deck, então GIF com fundo parado anima bem.' }));
     }
-    ed.append(field('Ou uma imagem / GIF seu', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar o arquivo direto em cima do botão.'));
+    if (!isLive(b)) ed.append(field('Ou uma imagem / GIF seu', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar o arquivo direto em cima do botão.'));
 
     const a = b.action = b.action || { type: 'nada' };
-    ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = newAction(v); changed(); })));
-    actionFields(ed, a, changed, b);
+    if (!(isLive(b) && b.live.type === 'dado')) {
+      ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = newAction(v); changed(); })));
+      actionFields(ed, a, changed, b);
+    }
 
     if (!['obs', 'nada', 'pagina', 'pasta', 'macro', 'tela'].includes(a.type)) {
       const rl = document.createElement('label');
@@ -800,7 +941,7 @@
   deck.onStatus(setStatus);
   setStatus(await deck.serialStatus());
   deck.onLit(entries => { lit = new Map(entries); renderDevice(); });
-  deck.onDeckPage(ci => { if (ci < cfg.pages.length) { page = ci; sel = 0; renderAll(); } });
+  deck.onDeckPage(ci => { liveState.deckCi = ci; if (ci < cfg.pages.length) { page = ci; sel = 0; renderAll(); } });
   deck.onRotation(r => { cfg.rotation = r; renderSettings(); renderDevice(); save(); }); // tamanho dos botões muda: refaz as imagens
   deck.onLog(({ text, kind, t }) => {
     const box = $('#log');

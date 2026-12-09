@@ -17,15 +17,15 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 8
-#define BAUD 500000  // 4x mais rápido que 115200 (o UNO aguenta: divisão exata em 16 MHz)
+#define FW_VERSION 9
+#define BAUD 1000000  // 1 Mbaud: divisão exata em 16 MHz (o chip USB do UNO aguenta)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
 // o firmware tem uma caixa própria (LBUF) e vai passando os bytes pra ela enquanto desenha.
 // O PC nunca manda mais que CHUNK bytes sem receber "a", então nada transborda.
-#define LBUF 208
+#define LBUF 320
 #define CHUNK 100   // o UNO avisa "a" a cada 100 bytes
-#define WINDOW 2    // e o PC pode ter 2 pedaços a caminho (200 bytes cabem na caixa)
+#define WINDOW 3    // e o PC pode ter 3 pedaços a caminho (300 bytes cabem: 63 da serial + 320 daqui)
 
 MCUFRIEND_kbv tft;
 
@@ -681,9 +681,20 @@ void handleTouch() {
 //  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
-//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
+//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
+// RAM livre (pra diagnóstico: o app mostra no registro)
+int freeRam() {
+#ifdef __AVR__
+  extern int __heap_start, *__brkval;
+  int v;
+  return (int)&v - (__brkval == 0 ? (int)&__heap_start : (int)__brkval);
+#else
+  return -1;
+#endif
+}
+
 void handleLine(char* s) {
   char cmd = s[0];
   char* a = (s[1] == ',') ? s + 2 : s + 1;
@@ -700,7 +711,9 @@ void handleLine(char* s) {
       Serial.print(',');
       Serial.print(CHUNK);
       Serial.print(',');
-      Serial.println(WINDOW);
+      Serial.print(WINDOW);
+      Serial.print(',');
+      Serial.println(freeRam());
       return;
     case 'K':
       return;

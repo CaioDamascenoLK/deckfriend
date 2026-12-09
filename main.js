@@ -101,6 +101,26 @@ public static class DeckKeys {
   }
 }
 '@
+$script:asTask = $null
+$script:mm = $null
+function Get-Music {
+  try {
+    if (-not $script:asTask) {
+      Add-Type -AssemblyName System.Runtime.WindowsRuntime
+      $gen = 'IAsyncOperation' + [char]96 + '1'
+      $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq $gen })[0]
+      [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+    }
+    $T = { param($op, $type) $t = $script:asTask.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(2000); $t.Result }
+    if (-not $script:mm) { $script:mm = & $T ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]) }
+    $s = $script:mm.GetCurrentSession()
+    if (-not $s) { return 'MUSIC ' }
+    $p = & $T ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+    $st = [string]$s.GetPlaybackInfo().PlaybackStatus
+    $txt = [string]$p.Artist + [char]9 + [string]$p.Title + [char]9 + $st
+    return 'MUSIC ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($txt))
+  } catch { return 'MUSIC ' }
+}
 [Console]::Out.WriteLine('PRONTO')
 while ($true) {
   $l = [Console]::In.ReadLine()
@@ -113,6 +133,8 @@ while ($true) {
       $n = ''
       try { $n = (Get-Process -Id ([DeckKeys]::ForegroundPid())).ProcessName } catch { }
       [Console]::Out.WriteLine('FG ' + $n)
+    } elseif ($l -eq 'M') {
+      [Console]::Out.WriteLine((Get-Music))
     } elseif ($l -eq 'L') {
       $n = (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty ProcessName -Unique) -join '|'
       [Console]::Out.WriteLine('APPS ' + $n)
@@ -140,6 +162,14 @@ function keyHelper() {
       if (s.startsWith('ERRO')) log('Teclado: ' + s, 'err');
       else if (s.startsWith('FG ')) resolveAsk('FG', s.slice(3).trim());
       else if (s.startsWith('APPS ')) resolveAsk('APPS', s.slice(5).split('|').filter(Boolean));
+      else if (s.startsWith('MUSIC')) {
+        let m = null;
+        try {
+          const raw = s.slice(5).trim();
+          if (raw) { const [artist, title, st] = Buffer.from(raw, 'base64').toString('utf8').split('\t'); m = { artist, title, playing: st === 'Playing' }; }
+        } catch { /* sem música */ }
+        resolveAsk('MUSIC', m);
+      }
     }
   });
   ps.on('exit', () => { ps = null; });
@@ -167,15 +197,16 @@ function parseCombo(str) {
   return out;
 }
 // perguntas ao PowerShell (programa em foco, janelas abertas)
-const asks = { FG: [], APPS: [] };
+const asks = { FG: [], APPS: [], MUSIC: [] };
 function resolveAsk(kind, val) { const list = asks[kind]; asks[kind] = []; list.forEach(r => r(val)); }
 function ask(kind, cmd) {
   const p = keyHelper();
-  if (!p) return Promise.resolve(kind === 'APPS' ? [] : '');
+  const empty = kind === 'APPS' ? [] : kind === 'MUSIC' ? null : '';
+  if (!p) return Promise.resolve(empty);
   return new Promise(res => {
     asks[kind].push(res);
     if (asks[kind].length === 1) p.stdin.write(cmd + '\n');
-    setTimeout(() => res(kind === 'APPS' ? [] : ''), 3000);
+    setTimeout(() => res(empty), 3000);
   });
 }
 const foregroundApp = () => ask('FG', 'F');
@@ -246,6 +277,14 @@ async function doAction(a) {
 async function runAction(i, fromDeck) {
   const b = buttonAt(i);
   if (!b) return;
+  if (isLive(b) && b.live.type === 'dado') {
+    const sides = Math.max(2, Math.min(1000, Number(b.live.sides) || 20));
+    const value = 1 + Math.floor(Math.random() * sides);
+    const ci = deckOrder().order[Math.floor(i / PER_PAGE)];
+    send('live:roll', { ci, s: i % PER_PAGE, value, sides });
+    log(`${fromDeck ? 'Rolou' : 'Testou'} d${sides}: ${value}`, 'press');
+    return;
+  }
   const a = b.action || { type: 'nada' };
   if (a.type === 'macro') {
     if (runningMacros.has(i)) return; // já está rodando: ignora o toque repetido
@@ -399,58 +438,141 @@ function queueImage(gi, b, data) {
 }
 const imgPending = gi => serial.queue.some(it => it.gi === gi && it.bin);
 
+// ---------- animação (GIF) guiada pelos "ok" do UNO ----------
+// Em vez de depender do timer do Windows (que acorda de 15 em 15 ms), cada "a"/"A" que chega
+// já tenta mandar o próximo quadro que estiver na hora.
+let animTimer = null;
+const stats = new Map(); // gi -> { frames, bytes }
 function stopAnims() {
-  for (const a of anims.values()) clearTimeout(a.timer);
   anims.clear();
+  clearTimeout(animTimer);
+  animTimer = null;
 }
+function animStep() {
+  clearTimeout(animTimer);
+  animTimer = null;
+  if (!serial.ready || serial.sleeping || !anims.size) return;
+  const now = Date.now();
+  let next = Infinity;
+  for (const [gi, a] of anims) {
+    if (!imgPending(gi) && now >= a.due) {
+      a.idx = (a.idx + 1) % a.frames.length;
+      const r = encodeFrame(a.frames[a.idx], a.shown, 2);
+      queueImage(gi, a.b, r.buf);
+      a.shown = r.shown;
+      const d = Math.max(40, (a.b.imgFrames[a.idx] && a.b.imgFrames[a.idx].d) || 100);
+      a.due = Math.max(a.due + d, now); // mantém o ritmo; se atrasou, não tenta "recuperar" em rajada
+      const st = stats.get(gi) || { frames: 0, bytes: 0 };
+      st.frames++;
+      st.bytes += r.buf.length;
+      stats.set(gi, st);
+    }
+    if (!imgPending(gi)) next = Math.min(next, a.due);
+  }
+  if (next < Infinity) animTimer = setTimeout(animStep, Math.max(1, next - Date.now()));
+}
+setInterval(() => {
+  if (!stats.size) { send('anim:stats', null); return; }
+  let frames = 0, bytes = 0;
+  for (const st of stats.values()) { frames = Math.max(frames, st.frames); bytes += st.bytes; }
+  const total = [...stats.values()].reduce((x, st) => x + st.frames, 0);
+  send('anim:stats', { fps: frames, bytes: total ? Math.round(bytes / total) : 0, gifs: stats.size });
+  stats.clear();
+}, 1000);
 
 function sendImages(pg) {
   stopAnims();
   // descarta imagens que ainda nem começaram (a página mudou de novo)
   serial.queue = serial.queue.filter(it => !it.img || it.img === serial.imgActive);
   serial.deckPage = pg;
-  const p = cfg.pages[deckOrder().order[pg]];
+  serial.sleeping = false;
+  liveShown.clear();
+  const ci = deckOrder().order[pg];
+  const p = cfg.pages[ci];
   if (!p) return;
+  const now = Date.now();
   p.buttons.forEach((b, s) => {
+    if (isLive(b)) return; // botão vivo: quem desenha é a interface (live:frame)
     const frames = framesOf(b);
     if (!frames) return;
     const gi = pg * PER_PAGE + s;
     const multi = frames.length > 1;
     const first = encodeFrame(frames[0], null, multi ? 1 : 0);
     queueImage(gi, b, first.buf);
-    if (!multi) return;
-    // GIF: manda só o que muda; se o quadro anterior ainda está indo, tenta de novo em 8 ms
-    const a = { idx: 0, shown: first.shown, timer: null, due: Date.now() + Math.max(40, b.imgFrames[0].d || 100) };
-    anims.set(gi, a);
-    const tick = () => {
-      if (!serial.ready || anims.get(gi) !== a) return;
-      const now = Date.now();
-      if (imgPending(gi) || now < a.due) { a.timer = setTimeout(tick, imgPending(gi) ? 8 : Math.max(1, a.due - now)); return; }
-      a.idx = (a.idx + 1) % frames.length;
-      const r = encodeFrame(frames[a.idx], a.shown, 2);
-      queueImage(gi, b, r.buf);
-      a.shown = r.shown;
-      a.due = now + Math.max(40, (b.imgFrames[a.idx] && b.imgFrames[a.idx].d) || 100);
-      a.timer = setTimeout(tick, 8);
-    };
-    a.timer = setTimeout(tick, 8);
+    if (multi) anims.set(gi, { b, frames, idx: 0, shown: first.shown, due: now + Math.max(40, b.imgFrames[0].d || 100) });
   });
+  send('live:refresh', ci);
   pump();
+  animStep();
 }
+
+// ---------- botões vivos (relógio, CPU, RAM, música, dado) ----------
+// A interface desenha o botão num canvas e manda aqui; só o que mudou vai pro deck.
+const liveShown = new Map(); // gi -> o que está na tela
+const isLive = b => !!(b && b.live && b.live.type);
+function decodeRle(buf, n) {
+  const out = new Uint16Array(n);
+  let p = 0;
+  for (let i = 0; i + 2 < buf.length && p < n; i += 3) {
+    const c = (buf[i + 1] << 8) | buf[i + 2];
+    for (let k = 0; k < buf[i] && p < n; k++) out[p++] = c;
+  }
+  return out;
+}
+ipcMain.handle('live:frame', (e, { ci, s, w, h, rle }) => {
+  if (!serial.ready || serial.sleeping || serial.flashing) return false;
+  const di = deckPageOf(ci);
+  if (di < 0 || di !== serial.deckPage) return false;
+  const gi = di * PER_PAGE + s;
+  const cur = decodeRle(Buffer.from(rle, 'base64'), w * h);
+  const prev = liveShown.get(gi);
+  const r = encodeFrame(cur, prev && prev.length === cur.length ? prev : null, 0);
+  liveShown.set(gi, r.shown);
+  queueImage(gi, { imgW: w, imgH: h, imgMode: 'full' }, r.buf);
+  return true;
+});
+
+// dados pros botões vivos: CPU, RAM e música, uma vez por segundo
+let lastCpu = os.cpus().map(c => c.times);
+let musicTick = 0;
+setInterval(async () => {
+  const anyLive = cfg && cfg.pages.some(p => p.buttons.some(isLive));
+  if (!anyLive || !win) return;
+  const cpus = os.cpus().map(c => c.times);
+  let idle = 0, total = 0;
+  cpus.forEach((t, i) => {
+    const o = lastCpu[i] || t;
+    const tot = (t.user - o.user) + (t.nice - o.nice) + (t.sys - o.sys) + (t.idle - o.idle) + (t.irq - o.irq);
+    total += tot;
+    idle += t.idle - o.idle;
+  });
+  lastCpu = cpus;
+  const data = {
+    cpu: total ? Math.round(100 * (1 - idle / total)) : 0,
+    ram: Math.round(100 * (1 - os.freemem() / os.totalmem())),
+    ramUsedGb: (os.totalmem() - os.freemem()) / 1073741824,
+    ramTotalGb: os.totalmem() / 1073741824
+  };
+  const wantsMusic = cfg.pages.some(p => p.buttons.some(b => isLive(b) && b.live.type === 'musica'));
+  if (wantsMusic && process.platform === 'win32' && (musicTick++ % 2 === 0)) data.music = await ask('MUSIC', 'M');
+  send('live:data', data);
+}, 1000);
+
 function gotAck() {
   if (serial.waitLine) serial.waitLine = false;
   else if (serial.inflight > 0) serial.inflight--;
   pump();
+  if (anims.size) animStep();
 }
 
 function sendConfig() {
   const { order, nav } = deckOrder();
   queueLine(`N,${nav},${order.length}`);
   order.forEach((ci, pi) => cfg.pages[ci].buttons.forEach((b, s) => {
-    const hasImg = !!(b.imgSrc && b.imgFrames && b.imgFrames.length);
+    const hasImg = isLive(b) || !!(b.imgSrc && b.imgFrames && b.imgFrames.length);
     const used = b.label || b.icon || hasImg;
     const icon = hasImg ? 255 : (b.icon | 0);
-    const flags = (b.repeat ? 1 : 0) | (hasImg && b.imgMode === 'full' ? 2 : 0);
+    const flags = (b.repeat ? 1 : 0) | (hasImg && (b.imgMode === 'full' || isLive(b)) ? 2 : 0);
     queueLine(`B,${pi * PER_PAGE + s},${used ? hex565(b.color) : '0'},${used ? icon : 0},${flags},${ascii(b.label).slice(0, 11)}`);
   }));
   const maxDeck = (serial.fwVersion || 0) >= 7 ? MAX_PAGES : 4;
@@ -491,7 +613,7 @@ async function pickPort() {
 }
 
 // o firmware 4+ usa 500000; o antigo usa 115200 (pra conseguir conversar e oferecer a atualização)
-const BAUDS = [500000, 115200];
+const BAUDS = [1000000, 500000, 115200]; // firmware 9+, 4..8, antigo
 let baudIdx = 0;
 let connecting = false;
 async function connect() {
@@ -561,6 +683,9 @@ function onLine(raw) {
     serial.fwVersion = Number(l.split(',')[4]) || 2;  // a v0.2 não mandava a versão
     serial.chunk = Number(l.split(',')[5]) || 60;     // tamanho do pedaço que o UNO aguenta
     serial.window = Number(l.split(',')[6]) || 1;     // quantos pedaços podem ir sem esperar
+    const ram = Number(l.split(',')[7]);
+    if (ram > 0 && !wasReady) log(`Deck: firmware ${serial.fwVersion}, ${BAUDS[baudIdx]} baud, ${ram} bytes de RAM livre`);
+    if (ram > 0 && ram < 150) log('O UNO está com pouca RAM livre; se travar, me avise.', 'warn');
     serial.quiet = false;
     if (serial.fwVersion < fw.bundledVersion()) log(`O deck está com o firmware ${serial.fwVersion}; tem o ${fw.bundledVersion()} pra gravar.`, 'warn');
     status();
@@ -577,7 +702,7 @@ function onLine(raw) {
     if (ci != null) send('deckPage', ci);
     return;
   }
-  if (l === 'Z,1') { stopAnims(); return; } // a tela apagou
+  if (l === 'Z,1') { serial.sleeping = true; stopAnims(); return; } // a tela apagou
   if (l.startsWith('O,')) { // girou pela própria tela
     const r = Number(l.slice(2)) & 3;
     if (cfg.rotation !== r) { cfg.rotation = r; saveCfg(); send('rotation', r); }
