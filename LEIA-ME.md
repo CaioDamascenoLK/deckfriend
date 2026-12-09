@@ -1,4 +1,4 @@
-# DeckFriend v0.3
+# DeckFriend v0.4
 
 Stream Deck caseiro: Arduino UNO + shield TFT 2.4" touch + um app no PC.
 
@@ -47,10 +47,14 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 | OBS Studio | gravar, live, trocar cena, mutar fonte, salvar replay |
 | Ir para página | pula pra outra página do deck |
 
-### Imagens próprias
-No editor, **"Escolher imagem…"** (ou arraste a imagem direto em cima do botão). PNG com fundo transparente fica melhor.
-**"Pintar só o formato"** deixa a logo branca ou preta, no estilo dos ícones.
-O UNO não tem memória pra guardar imagens, então o app manda pela serial sempre que a página aparece. Logo com cor chapada chega em menos de 0,1 s; foto demora um pouco mais. Com o app fechado, os botões de imagem aparecem só com o nome.
+### Imagens e GIFs
+No editor, **"Escolher imagem ou GIF…"** (ou arraste o arquivo direto em cima do botão). PNG com fundo transparente fica melhor.
+- **Ícone**: a imagem fica no lugar do ícone, com o tamanho que você escolher (30% a 100%).
+- **Botão inteiro**: a imagem cobre o botão todo e o nome vai desenhado por cima (com acento!). "Preencher" corta as bordas; "Imagem inteira" mostra tudo.
+- **Pintar só o formato** deixa a logo branca ou preta, no estilo dos ícones.
+- **GIF**: anima no deck. Só a parte que muda entre os quadros vai pela serial, então GIF de ícone com fundo parado roda liso; no botão inteiro fica mais devagar.
+
+O UNO não tem memória pra guardar imagens, então o app manda pela serial sempre que a página aparece (a 500000 baud desde a v0.4). Com o app fechado, os botões de imagem aparecem só com o nome.
 
 ### Segurar repete
 Marque **"Segurar repete"** (Vol + e Vol - já vêm assim): o botão dispara na hora e, se você segurar, repete umas 8 vezes por segundo até soltar.

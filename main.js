@@ -235,19 +235,99 @@ function pump() {
 }
 
 // Imagens: o UNO não tem memória pra guardar, então o PC manda toda vez que a página aparece.
-// Formato: linha X,i,w,h,bytes e depois o RLE em pedaços de 60 bytes (o UNO responde "a" a cada pedaço).
+// Formato: linha X,i,w,h,bytes,modo e depois o RLE em pedaços de 60 bytes (o UNO responde "a" a cada pedaço).
+// RLE: [qtd, cor alta, cor baixa]; qtd 0 = pular N pixels (usado nos quadros de GIF: só manda o que mudou).
 let imgSeq = 0;
+const anims = new Map();      // gi -> { timer }
+const frameCache = new Map(); // chave -> Uint16Array[] (quadros decodificados)
+
+function framesOf(b) {
+  if (!b.imgFrames || !b.imgFrames.length || !b.imgW || !b.imgH) return null;
+  const key = b.imgKey + '|' + b.imgFrames.length;
+  if (frameCache.has(key)) return frameCache.get(key);
+  const n = b.imgW * b.imgH;
+  const list = b.imgFrames.map(f => {
+    const buf = Buffer.from(f.rle, 'base64');
+    const out = new Uint16Array(n);
+    let p = 0;
+    for (let i = 0; i + 2 < buf.length && p < n; i += 3) {
+      const c = (buf[i + 1] << 8) | buf[i + 2];
+      for (let k = 0; k < buf[i] && p < n; k++) out[p++] = c;
+    }
+    return out;
+  });
+  if (frameCache.size > 40) frameCache.clear();
+  frameCache.set(key, list);
+  return list;
+}
+
+// codifica um quadro; com "prev", pixels iguais viram pulo
+function encodeFrame(cur, prev) {
+  const out = [];
+  let i = 0;
+  const n = cur.length;
+  while (i < n) {
+    if (prev && cur[i] === prev[i]) {
+      let k = i;
+      while (k < n && cur[k] === prev[k] && k - i < 65535) k++;
+      const len = k - i;
+      if (k < n) out.push(0, len >> 8, len & 255); // pulo no fim não precisa mandar
+      else return Buffer.from(out);
+      i = k;
+    } else {
+      const c = cur[i];
+      let k = i;
+      while (k < n && cur[k] === c && k - i < 255 && !(prev && cur[k] === prev[k] && k > i)) k++;
+      out.push(k - i, c >> 8, c & 255);
+      i = k;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function queueImage(gi, b, data) {
+  if (!data.length) return; // nada mudou nesse quadro
+  const id = ++imgSeq;
+  queueLine(`X,${gi},${b.imgW},${b.imgH},${data.length},${b.imgMode === 'full' ? 1 : 0}`, id);
+  for (let o = 0; o < data.length; o += 60) serial.queue.push({ bin: data.subarray(o, o + 60), img: id, gi });
+  // marca o último pedaço pra saber quando o quadro terminou
+  const lastChunk = serial.queue[serial.queue.length - 1];
+  if (lastChunk) lastChunk.last = true;
+  pump();
+}
+const imgPending = gi => serial.queue.some(it => it.gi === gi && it.bin);
+
+function stopAnims() {
+  for (const a of anims.values()) clearTimeout(a.timer);
+  anims.clear();
+}
+
 function sendImages(pg) {
+  stopAnims();
   // descarta imagens que ainda nem começaram (a página mudou de novo)
   serial.queue = serial.queue.filter(it => !it.img || it.img === serial.imgActive);
   const p = cfg.pages[pg];
   if (!p) return;
   p.buttons.forEach((b, s) => {
-    if (!b.img || !b.imgRle) return;
-    const data = Buffer.from(b.imgRle, 'base64');
-    const id = ++imgSeq;
-    queueLine(`X,${pg * PER_PAGE + s},${b.imgSize},${b.imgSize},${data.length}`, id);
-    for (let o = 0; o < data.length; o += 60) serial.queue.push({ bin: data.subarray(o, o + 60), img: id });
+    const frames = framesOf(b);
+    if (!frames) return;
+    const gi = pg * PER_PAGE + s;
+    queueImage(gi, b, encodeFrame(frames[0], null));
+    if (frames.length < 2) return;
+    // GIF: manda só o que muda de um quadro pro outro
+    const a = { idx: 0, last: frames[0], timer: null };
+    anims.set(gi, a);
+    const tick = () => {
+      if (!serial.ready || anims.get(gi) !== a) return;
+      if (!imgPending(gi)) { // se o quadro anterior ainda não chegou, espera (não acumula atraso)
+        a.idx = (a.idx + 1) % frames.length;
+        const f = frames[a.idx];
+        queueImage(gi, b, encodeFrame(f, a.last));
+        a.last = f;
+      }
+      a.timer = setTimeout(tick, Math.max(70, (b.imgFrames[a.idx] && b.imgFrames[a.idx].d) || 100));
+    };
+    a.timer = setTimeout(tick, Math.max(70, b.imgFrames[0].d || 100));
   });
   pump();
 }
@@ -259,10 +339,11 @@ function gotAck() {
 function sendConfig() {
   queueLine('N,' + cfg.pages.length);
   cfg.pages.forEach((p, pi) => p.buttons.forEach((b, s) => {
-    const hasImg = !!(b.img && b.imgRle);
+    const hasImg = !!(b.imgSrc && b.imgFrames && b.imgFrames.length);
     const used = b.label || b.icon || hasImg;
     const icon = hasImg ? 255 : (b.icon | 0);
-    queueLine(`B,${pi * PER_PAGE + s},${used ? hex565(b.color) : '0'},${used ? icon : 0},${b.repeat ? 1 : 0},${ascii(b.label).slice(0, 11)}`);
+    const flags = (b.repeat ? 1 : 0) | (hasImg && b.imgMode === 'full' ? 2 : 0);
+    queueLine(`B,${pi * PER_PAGE + s},${used ? hex565(b.color) : '0'},${used ? icon : 0},${flags},${ascii(b.label).slice(0, 11)}`);
   }));
   for (let i = cfg.pages.length * PER_PAGE; i < MAX_PAGES * PER_PAGE; i++) queueLine(`B,${i},0,0,0,`);
   for (const [i, v] of lit) queueLine(`S,${i},${v ? 1 : 0}`);
@@ -298,14 +379,18 @@ async function pickPort() {
   return known ? known.path : null;
 }
 
+// o firmware 4+ usa 500000; o antigo usa 115200 (pra conseguir conversar e oferecer a atualização)
+const BAUDS = [500000, 115200];
+let baudIdx = 0;
 let connecting = false;
 async function connect() {
-  if (serial.port || connecting) return;
+  if (serial.port || connecting || serial.flashing) return;
   connecting = true;
   try {
     const p = await pickPort();
     if (!p) return;
-    const port = new SerialPort({ path: p, baudRate: 115200, autoOpen: false });
+    const baud = BAUDS[baudIdx];
+    const port = new SerialPort({ path: p, baudRate: baud, autoOpen: false });
     await new Promise((res, rej) => port.open(e => (e ? rej(e) : res())));
     serial.port = port;
     serial.path = p;
@@ -316,9 +401,17 @@ async function connect() {
     parser.on('data', onLine);
     port.on('close', onClose);
     port.on('error', e => log('Serial: ' + e.message, 'err'));
-    log(`Abrindo ${p}… (o UNO reinicia quando a porta abre)`);
+    if (!serial.quiet) log(`Abrindo ${p}… (o UNO reinicia quando a porta abre)`);
     // o UNO reinicia ao abrir a porta; manda o H depois do boot
     setTimeout(() => { if (serial.port === port) port.write('H\n'); }, 2200);
+    // sem resposta? tenta a outra velocidade (firmware antigo ou novo)
+    setTimeout(() => {
+      if (serial.port === port && !serial.ready) {
+        baudIdx = (baudIdx + 1) % BAUDS.length;
+        serial.quiet = true;
+        port.close(() => {});
+      }
+    }, 4500);
   } catch (e) {
     if (!/Access denied|Permission|busy/i.test(e.message)) log('Não consegui abrir a porta: ' + e.message, 'err');
     else log('Porta ocupada. Feche o monitor serial da Arduino IDE/unoFriend.', 'err');
@@ -326,12 +419,15 @@ async function connect() {
 }
 function onClose() {
   if (serial.waiting) clearTimeout(serial.waiting);
+  stopAnims();
+  const wasReady = serial.ready;
   serial.port = null;
   serial.ready = false;
   serial.waiting = null;
   serial.queue = [];
-  log('UNO desconectado', 'err');
+  if (wasReady && !serial.flashing) log('UNO desconectado', 'err');
   status();
+  if (serial.quiet) setTimeout(connect, 300);
 }
 function disconnect() {
   if (serial.port) { try { serial.port.close(); } catch { /* ok */ } }
@@ -351,6 +447,7 @@ function onLine(raw) {
     const wasReady = serial.ready;
     serial.ready = true;
     serial.fwVersion = Number(l.split(',')[4]) || 2;  // a v0.2 não mandava a versão
+    serial.quiet = false;
     if (serial.fwVersion < fw.bundledVersion()) log(`O deck está com o firmware ${serial.fwVersion}; tem o ${fw.bundledVersion()} pra gravar.`, 'warn');
     status();
     if (!wasReady) log(`Conectado ao UNO em ${serial.path}`, 'ok');
@@ -376,6 +473,7 @@ setInterval(() => {
 ipcMain.handle('cfg:get', () => cfg);
 ipcMain.handle('cfg:set', (e, c) => {
   cfg = c;
+  stopAnims();
   saveCfg();
   applyObsLit();
   if (serial.ready) sendConfig();
@@ -393,12 +491,14 @@ ipcMain.handle('fw:flash', async () => {
   serial.flashing = true;
   status();
   const say = text => send('fw:log', text);
+  say('O deck vai sumir e voltar algumas vezes enquanto grava. É normal!\n\n');
   try {
     if (serial.port) {
       await new Promise(r => { serial.port.close(() => r()); setTimeout(r, 1500); });
       await new Promise(r => setTimeout(r, 400));
     }
     await fw.flash(port, say);
+    baudIdx = 0; // firmware novo fala na velocidade nova
     say('\n✔ Pronto! O deck vai reiniciar e reconectar.\n');
     log('Firmware gravado no deck', 'ok');
     return true;

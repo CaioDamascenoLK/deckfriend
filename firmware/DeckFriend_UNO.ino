@@ -17,7 +17,8 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 3
+#define FW_VERSION 4
+#define BAUD 500000  // 4x mais rápido que 115200 (o UNO aguenta: divisão exata em 16 MHz)
 
 MCUFRIEND_kbv tft;
 
@@ -51,6 +52,7 @@ TouchScreen ts(XP, YP, XM, YM, 300);
 #define EE_ROT 400
 #define BTN_SIZE 16  // cor(2) + icone(1) + flags(1) + texto(12)
 #define FLAG_REPEAT 1  // segurar repete
+#define FLAG_FULL 2    // imagem ocupa o botão inteiro
 
 // ---------- cores ----------
 #define C_BG     0x0000
@@ -81,6 +83,7 @@ uint8_t lineLen = 0;
 
 // recebendo imagem do PC (RLE: [quantidade, cor alta, cor baixa])
 uint16_t binLeft = 0;
+bool binFull = false;
 uint8_t binW = 0, binH = 0;
 int binX = 0, binY = 0;
 uint16_t binPx = 0;
@@ -340,7 +343,7 @@ void drawLit(uint8_t s) {
   bool on = isLit(gi);
   tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, on ? 0xFFFF : C_BG);
   tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, on ? 0xFFFF : C_BG);
-  tft.fillCircle(x + w - 11, y + 11, 5, on ? C_ON : px(color));
+  if (!(btnFlags(gi) & FLAG_FULL)) tft.fillCircle(x + w - 11, y + 11, 5, on ? C_ON : px(color));
 }
 
 // contorno por dentro enquanto o dedo está em cima (também não apaga a imagem)
@@ -350,7 +353,14 @@ void drawPress(uint8_t s, bool on) {
   uint16_t color;
   uint8_t icon;
   char label[LABEL_LEN];
-  loadBtn(page * PER_PAGE + s, color, icon, label);
+  uint8_t gi = page * PER_PAGE + s;
+  loadBtn(gi, color, icon, label);
+  if (btnFlags(gi) & FLAG_FULL) {  // imagem no botão todo: não dá pra desenhar por dentro
+    uint16_t r = on ? px(C_ACCENT) : (isLit(gi) ? 0xFFFF : C_BG);
+    tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, r);
+    tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, r);
+    return;
+  }
   uint16_t c = on ? (isLight(color) ? 0x0000 : 0xFFFF) : px(color);
   tft.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 8, c);
   tft.drawRoundRect(x + 3, y + 3, w - 6, h - 6, 7, c);
@@ -420,8 +430,9 @@ void drawPage() {
 }
 
 // ---------- imagem vinda do PC ----------
-void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len) {
+void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len, uint8_t mode) {
   binLeft = len;
+  binFull = mode == 1;
   binLast = millis();
   binW = w;
   binH = h;
@@ -434,16 +445,23 @@ void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len) {
     uint8_t ic;
     char l[LABEL_LEN];
     loadBtn(gi, c, ic, l);
-    int cx, cy;
-    iconCenter(gi % PER_PAGE, l[0], cx, cy);
-    binX = cx - w / 2;
-    binY = cy - h / 2;
+    if (binFull) {
+      int cw, ch;
+      cellRect(gi % PER_PAGE, binX, binY, cw, ch);
+    } else {
+      int cx, cy;
+      iconCenter(gi % PER_PAGE, l[0], cx, cy);
+      binX = cx - w / 2;
+      binY = cy - h / 2;
+    }
   }
 }
 
 void imageRun() {
+  uint16_t v = ((uint16_t)trip[1] << 8) | trip[2];
+  if (trip[0] == 0) { binPx += v; return; }  // pulo: pixels iguais ao quadro anterior (GIF)
   uint8_t count = trip[0];
-  uint16_t color = ((uint16_t)trip[1] << 8) | trip[2];
+  uint16_t color = v;
   while (count && binW) {
     uint8_t col = binPx % binW;
     uint8_t row = binPx / binW;
@@ -577,7 +595,8 @@ void handleTouch() {
 // =====================================================================
 //  Serial (protocolo com o app do PC)
 //  PC -> UNO:  H | K | N,pags | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
-//              X,i,w,h,bytes + imagem RLE em binário (ícone 255 = imagem do PC)
+//              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
+//              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
 //  UNO -> PC:  R (ligou) | DECK,1,6,4,versao | A (ok) | a (manda mais 60 bytes) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
@@ -649,8 +668,10 @@ void handleLine(char* s) {
       tok = strtok(NULL, ",");
       uint8_t h = tok ? atoi(tok) : 0;
       tok = strtok(NULL, ",");
-      uint16_t len = tok ? atoi(tok) : 0;
-      startImage(i, w, h, len);
+      uint16_t len = tok ? (uint16_t)strtoul(tok, NULL, 10) : 0;
+      tok = strtok(NULL, ",");
+      uint8_t mode = tok ? atoi(tok) : 0;
+      startImage(i, w, h, len, mode);
       break;
     }
     case 'O': {
@@ -688,7 +709,7 @@ void handleSerial() {
 
 // =====================================================================
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(BAUD);
   uint16_t id = tft.readID();
   if (id == 0xD3D3) id = 0x9486;
   tft.begin(id);

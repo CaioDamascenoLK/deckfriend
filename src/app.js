@@ -36,89 +36,172 @@
   // ---------------------------------------------------------- imagens próprias
   // O UNO não guarda imagem (só 2 KB de RAM). O app prepara cada uma já no tamanho certo,
   // misturada com a cor do botão e comprimida (RLE), e manda pela serial quando a página aparece.
+  // GIF: cada quadro é preparado aqui; o app do PC manda só o que muda de um quadro pro outro.
+  const CELL = { land: { w: 98, h: 96 }, port: { w: 111, h: 88 } };
+  const cellDims = () => (((cfg.rotation | 0) & 1) ? CELL.land : CELL.port);
+  const MAX_FILE = 4 * 1024 * 1024;
+  const MAX_FRAMES = 40;
   const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Não consegui abrir essa imagem')); i.src = src; });
-  function fileToIcon(file) {
-    return new Promise((res, rej) => {
-      if (!/^image\//.test(file.type)) return rej(new Error('Isso não é uma imagem'));
-      const r = new FileReader();
-      r.onload = async () => {
-        try {
-          const img = await loadImg(r.result);
-          const iw = img.width || 128, ih = img.height || 128;
-          const c = document.createElement('canvas');
-          c.width = c.height = 128;
-          const g = c.getContext('2d');
-          const k = Math.min(128 / iw, 128 / ih);
-          g.imageSmoothingQuality = 'high';
-          g.drawImage(img, (128 - iw * k) / 2, (128 - ih * k) / 2, iw * k, ih * k);
-          res(c.toDataURL('image/png'));
-        } catch (e) { rej(e); }
-      };
-      r.onerror = () => rej(new Error('Não consegui ler o arquivo'));
-      r.readAsDataURL(file);
-    });
-  }
-  async function makeIcon(b) {
-    if (!b.img) { delete b.imgRle; delete b.imgKey; delete b.imgSize; return; }
-    const size = b.label ? 40 : 48;
-    const key = [b.img.length, b.img.slice(-48), b.color, size, !!b.imgTint].join('|');
-    if (b.imgKey === key && b.imgRle) return;
-    const img = await loadImg(b.img);
-    let src = img;
-    if (b.imgTint) {
-      const t = document.createElement('canvas');
-      t.width = t.height = 128;
-      const tg = t.getContext('2d');
-      tg.drawImage(img, 0, 0, 128, 128);
-      tg.globalCompositeOperation = 'source-in';
-      tg.fillStyle = fgFor(b.color);
-      tg.fillRect(0, 0, 128, 128);
-      src = t;
-    }
+  const readAsDataURL = file => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Não consegui ler o arquivo')); r.readAsDataURL(file); });
+  const isGif = src => /^data:image\/gif/i.test(src || '');
+
+  async function fileToSrc(file) {
+    if (!/^image\//.test(file.type)) throw new Error('Isso não é uma imagem');
+    if (file.size > MAX_FILE) throw new Error('Imagem grande demais (máximo 4 MB)');
+    const url = await readAsDataURL(file);
+    if (file.type === 'image/gif') return url; // mantém o GIF original pra animar
+    const img = await loadImg(url);
+    const iw = img.width || 256, ih = img.height || 256;
+    const k = Math.min(1, 256 / Math.max(iw, ih));
     const c = document.createElement('canvas');
-    c.width = c.height = size;
+    c.width = Math.max(1, Math.round(iw * k));
+    c.height = Math.max(1, Math.round(ih * k));
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/png');
+  }
+
+  async function sourceFrames(src) {
+    if (isGif(src) && 'ImageDecoder' in window) {
+      const data = await (await fetch(src)).arrayBuffer();
+      const dec = new window.ImageDecoder({ data, type: 'image/gif' });
+      await dec.tracks.ready;
+      const n = dec.tracks.selectedTrack.frameCount || 1;
+      const step = Math.max(1, Math.ceil(n / MAX_FRAMES));
+      const frames = [];
+      for (let i = 0; i < n; i += step) {
+        const { image } = await dec.decode({ frameIndex: i });
+        const bmp = await createImageBitmap(image);
+        const d = Math.round(((image.duration || 100000) / 1000) * step);
+        image.close();
+        frames.push({ img: bmp, d: Math.max(70, d) });
+      }
+      dec.close();
+      return frames;
+    }
+    return [{ img: await loadImg(src), d: 0 }];
+  }
+
+  function imgDims(b) {
+    const c = cellDims();
+    if (b.imgMode === 'full') return { w: c.w, h: c.h };
+    const max = b.label ? Math.min(c.w - 16, c.h - 36) : Math.min(c.w, c.h) - 14;
+    const sz = Math.max(16, Math.round(max * (b.imgScale || 70) / 100));
+    return { w: sz, h: sz };
+  }
+
+  // desenha um quadro já do tamanho do deck e devolve em RGB565
+  function drawFrame(src, b, W, H) {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
     const g = c.getContext('2d');
     g.fillStyle = b.color;
-    g.fillRect(0, 0, size, size);
+    g.fillRect(0, 0, W, H);
+    let im = src;
+    const iw = src.width || W, ih = src.height || H;
+    if (b.imgTint) {
+      const t = document.createElement('canvas');
+      t.width = iw;
+      t.height = ih;
+      const tg = t.getContext('2d');
+      tg.drawImage(src, 0, 0, iw, ih);
+      tg.globalCompositeOperation = 'source-in';
+      tg.fillStyle = fgFor(b.color);
+      tg.fillRect(0, 0, iw, ih);
+      im = t;
+    }
+    const full = b.imgMode === 'full';
+    const k = full && b.imgFit !== 'caber' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
     g.imageSmoothingQuality = 'high';
-    g.drawImage(src, 0, 0, size, size);
-    const d = g.getImageData(0, 0, size, size).data;
+    g.drawImage(im, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k);
+    if (full && b.label) { // no botão inteiro o nome vai desenhado na própria imagem (com acento!)
+      g.font = `bold ${b.label.length > 9 ? 12 : 15}px "Segoe UI", sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'alphabetic';
+      g.lineJoin = 'round';
+      g.lineWidth = 3.5;
+      g.strokeStyle = 'rgba(0,0,0,.85)';
+      g.fillStyle = '#fff';
+      g.strokeText(b.label, W / 2, H - 9, W - 8);
+      g.fillText(b.label, W / 2, H - 9, W - 8);
+    }
+    const d = g.getImageData(0, 0, W, H).data;
+    const out = new Uint16Array(W * H);
+    const R = 10;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (full) { // cantos arredondados: fora do raio vira preto (fundo do deck)
+          const cx = x < R ? R : x >= W - R ? W - R - 1 : x;
+          const cy = y < R ? R : y >= H - R ? H - R - 1 : y;
+          if ((x - cx) ** 2 + (y - cy) ** 2 > R * R) { out[i] = 0; continue; }
+        }
+        out[i] = ((d[i * 4] >> 3) << 11) | ((d[i * 4 + 1] >> 2) << 5) | (d[i * 4 + 2] >> 3);
+      }
+    }
+    return out;
+  }
+
+  function rleB64(px) {
     const out = [];
     let prev = -1, cnt = 0;
-    for (let i = 0; i < size * size; i++) {
-      const v = ((d[i * 4] >> 3) << 11) | ((d[i * 4 + 1] >> 2) << 5) | (d[i * 4 + 2] >> 3);
+    for (const v of px) {
       if (v === prev && cnt < 255) cnt++;
       else { if (cnt) out.push(cnt, prev >> 8, prev & 255); prev = v; cnt = 1; }
     }
-    out.push(cnt, prev >> 8, prev & 255);
+    if (cnt) out.push(cnt, prev >> 8, prev & 255);
     let bin = '';
-    for (const x of out) bin += String.fromCharCode(x);
-    b.imgRle = btoa(bin);
-    b.imgSize = size;
+    for (let i = 0; i < out.length; i += 8192) bin += String.fromCharCode.apply(null, out.slice(i, i + 8192));
+    return btoa(bin);
+  }
+
+  async function makeIcon(b) {
+    if (b.img && !b.imgSrc) b.imgSrc = b.img; // configuração da v0.2/0.3
+    delete b.img; delete b.imgRle; delete b.imgSize;
+    if (!b.imgSrc) { delete b.imgFrames; delete b.imgKey; delete b.imgW; delete b.imgH; return; }
+    const { w, h } = imgDims(b);
+    const key = [b.imgSrc.length, b.imgSrc.slice(-48), b.color, w, h, b.imgMode, b.imgFit, !!b.imgTint, b.imgMode === 'full' ? b.label : ''].join('|');
+    if (b.imgKey === key && b.imgFrames && b.imgFrames.length) return;
+    const frames = await sourceFrames(b.imgSrc);
+    b.imgFrames = frames.map(f => ({ rle: rleB64(drawFrame(f.img, b, w, h)), d: f.d }));
+    b.imgW = w;
+    b.imgH = h;
     b.imgKey = key;
   }
   async function buildImages() {
     for (const b of cfg.pages.flatMap(p => p.buttons)) {
-      try { await makeIcon(b); } catch (e) { b.img = null; delete b.imgRle; toast(e.message, 'err'); }
+      try { await makeIcon(b); } catch (e) { b.imgSrc = null; delete b.imgFrames; toast(e.message, 'err'); }
     }
   }
   async function setImage(b, file) {
     try {
-      b.img = await fileToIcon(file);
+      b.imgSrc = await fileToSrc(file);
       b.icon = 0;
-      if (b.imgTint == null) b.imgTint = false;
+      if (!b.imgMode) b.imgMode = 'icon';
+      if (!b.imgScale) b.imgScale = 75;
+      if (isGif(b.imgSrc) && !('ImageDecoder' in window)) toast('Esse computador não consegue animar o GIF: vai só o primeiro quadro.', 'err');
       save();
       renderAll();
     } catch (e) { toast(e.message, 'err'); }
   }
   function iconHtml(b, fg, scale = 1.5) {
-    if (b.img) {
-      const px = Math.round((b.label ? 40 : 48) * scale);
+    if (b.imgSrc && b.imgMode !== 'full') {
+      const { w } = imgDims(b);
+      const px = Math.round(w * scale);
       return b.imgTint
-        ? `<div class="tint" style="width:${px}px;height:${px}px;background:${fg};-webkit-mask-image:url(${b.img});mask-image:url(${b.img})"></div>`
-        : `<img src="${b.img}" style="width:${px}px;height:${px}px" alt="">`;
+        ? `<div class="tint" style="width:${px}px;height:${px}px;background:${fg};-webkit-mask-image:url(${b.imgSrc});mask-image:url(${b.imgSrc})"></div>`
+        : `<img src="${b.imgSrc}" style="width:${px}px;height:${px}px" alt="">`;
     }
     return b.icon ? window.deckIconSvg(b.icon, 40) : '';
+  }
+  function fullHtml(b, fg) {
+    const fit = b.imgFit === 'caber' ? 'contain' : 'cover';
+    const pic = b.imgTint
+      ? `<div class="full tint" style="background:${fg};-webkit-mask-image:url(${b.imgSrc});mask-image:url(${b.imgSrc});-webkit-mask-size:${fit};mask-size:${fit}"></div>`
+      : `<img class="full" src="${b.imgSrc}" style="object-fit:${fit}" alt="">`;
+    return pic + (b.label ? `<div class="flabel">${esc(b.label)}</div>` : '');
   }
 
   // ---------------------------------------------------------- pré-visualização
@@ -181,7 +264,7 @@
     cfg.pages[page].buttons.forEach((b, s) => {
       const gi = page * PER_PAGE + s;
       const cell = document.createElement('div');
-      const used = b.label || b.icon || b.img;
+      const used = b.label || b.icon || b.imgSrc;
       cell.className = 'cell' + (used ? '' : ' empty') + (s === sel ? ' sel' : '') + (lit.get(gi) ? ' lit' : '');
       cell.draggable = true;
       if (used) {
@@ -190,7 +273,8 @@
         cell.style.color = fg;
         cell.style.setProperty('--bg', b.color);
         const label = ascii(b.label).slice(0, 11);
-        cell.innerHTML = iconHtml(b, fg) + (label ? `<div class="lbl${label.length > 7 ? ' small' : ''}">${esc(label)}</div>` : '');
+        if (b.imgSrc && b.imgMode === 'full') cell.innerHTML = fullHtml(b, fg);
+        else cell.innerHTML = iconHtml(b, fg) + (label ? `<div class="lbl${label.length > 7 ? ' small' : ''}">${esc(label)}</div>` : '');
       }
       cell.onclick = () => { sel = s; renderDevice(); renderEditor(); };
       cell.ondblclick = () => { if (used) deck.test(gi); };
@@ -279,9 +363,9 @@
     for (const [id, name] of window.DECK_ICONS) {
       const ib = document.createElement('button');
       ib.title = name;
-      ib.className = (!b.img && b.icon === id ? 'on' : '') + (id === 0 ? ' none' : '');
+      ib.className = (!b.imgSrc && b.icon === id ? 'on' : '') + (id === 0 ? ' none' : '');
       ib.innerHTML = id === 0 ? 'nada' : window.deckIconSvg(id, 22);
-      ib.onclick = e => { e.preventDefault(); b.icon = id; b.img = null; changed(); };
+      ib.onclick = e => { e.preventDefault(); b.icon = id; b.imgSrc = null; changed(); };
       icons.append(ib);
     }
     ed.append(field('Ícone', icons));
@@ -296,37 +380,63 @@
     fileIn.onchange = () => { if (fileIn.files[0]) setImage(b, fileIn.files[0]); };
     const pickImg = document.createElement('button');
     pickImg.className = 'btn';
-    pickImg.textContent = b.img ? 'Trocar imagem' : 'Escolher imagem…';
+    pickImg.textContent = b.imgSrc ? 'Trocar imagem' : 'Escolher imagem ou GIF…';
     pickImg.onclick = e => { e.preventDefault(); fileIn.click(); };
-    if (b.img) {
-      const thumb = document.createElement('div');
-      thumb.className = 'thumb';
-      thumb.style.background = b.color;
-      thumb.innerHTML = iconHtml(b, fgFor(b.color), 1);
-      imgBox.append(thumb);
-    }
     const imgRow = document.createElement('div');
     imgRow.className = 'row';
     imgRow.append(pickImg, fileIn);
-    if (b.img) {
+    if (b.imgSrc) {
       const rm = document.createElement('button');
       rm.className = 'btn danger';
       rm.textContent = 'Remover';
-      rm.onclick = e => { e.preventDefault(); b.img = null; changed(); };
+      rm.onclick = e => { e.preventDefault(); b.imgSrc = null; changed(); };
       imgRow.append(rm);
+      if (isGif(b.imgSrc)) imgRow.append(Object.assign(document.createElement('span'), { className: 'tag ok', textContent: 'GIF animado' }));
     }
     imgBox.append(imgRow);
-    if (b.img) {
+    if (b.imgSrc) {
+      const mode = b.imgMode || 'icon';
+      const seg = document.createElement('div');
+      seg.className = 'seg';
+      for (const [v, l] of [['icon', 'Ícone'], ['full', 'Botão inteiro']]) {
+        const sb = document.createElement('button');
+        sb.textContent = l;
+        if (mode === v) sb.className = 'on';
+        sb.onclick = e => { e.preventDefault(); b.imgMode = v; changed(); };
+        seg.append(sb);
+      }
+      imgBox.append(seg);
+      if (mode === 'icon') {
+        const val = document.createElement('span');
+        val.className = 'muted small';
+        val.textContent = (b.imgScale || 75) + '%';
+        const rng = document.createElement('input');
+        rng.type = 'range';
+        rng.min = 30;
+        rng.max = 100;
+        rng.step = 5;
+        rng.value = b.imgScale || 75;
+        rng.oninput = () => { b.imgScale = Number(rng.value); val.textContent = rng.value + '%'; renderDevice(); };
+        rng.onchange = () => save();
+        const r = document.createElement('div');
+        r.className = 'row';
+        r.append('Tamanho', rng, val);
+        imgBox.append(r);
+      } else {
+        imgBox.append(field('Encaixe', select([['cobrir', 'Preencher o botão (corta as bordas)'], ['caber', 'Imagem inteira (sobra cor nas bordas)']], b.imgFit || 'cobrir', v => { b.imgFit = v; changed(); })));
+        imgBox.append(Object.assign(document.createElement('div'), { className: 'muted small', textContent: 'O nome aparece desenhado em cima da imagem, e aqui acento funciona.' }));
+      }
       const tl = document.createElement('label');
       tl.className = 'check';
       const tc = document.createElement('input');
       tc.type = 'checkbox';
       tc.checked = !!b.imgTint;
       tc.onchange = () => { b.imgTint = tc.checked; changed(); };
-      tl.append(tc, ' Pintar só o formato (fica branco ou preto, no estilo dos ícones)');
+      tl.append(tc, ' Pintar só o formato (branco ou preto, no estilo dos ícones)');
       imgBox.append(tl);
+      if (isGif(b.imgSrc)) imgBox.append(Object.assign(document.createElement('div'), { className: 'note', textContent: mode === 'full' ? 'GIF no botão inteiro anima mais devagar (é muito pixel pra serial). Como ícone fica bem mais fluido.' : 'Só a parte que muda de um quadro pro outro vai pro deck, então GIF com fundo parado anima bem.' }));
     }
-    ed.append(field('Ou uma imagem sua', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar a imagem direto em cima do botão.'));
+    ed.append(field('Ou uma imagem / GIF seu', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar o arquivo direto em cima do botão.'));
 
     const a = b.action = b.action || { type: 'nada' };
     ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = { type: v }; if (v === 'midia') b.action.key = 'playpause'; if (v === 'obs') b.action.op = 'gravar'; if (v === 'pagina') b.action.page = 1; changed(); })));
@@ -546,7 +656,7 @@
   setStatus(await deck.serialStatus());
   deck.onLit(entries => { lit = new Map(entries); renderDevice(); });
   deck.onDeckPage(p => { if (p < cfg.pages.length) { page = p; sel = 0; renderAll(); } });
-  deck.onRotation(r => { cfg.rotation = r; renderSettings(); renderDevice(); });
+  deck.onRotation(r => { cfg.rotation = r; renderSettings(); renderDevice(); save(); }); // tamanho dos botões muda: refaz as imagens
   deck.onLog(({ text, kind, t }) => {
     const box = $('#log');
     const d = new Date(t);
@@ -654,6 +764,7 @@
 
   // ---------------------------------------------------------- início
   function renderAll() { renderPages(); renderDevice(); renderEditor(); }
+  if (cfg.pages.some(p => p.buttons.some(b => b.img || (b.imgSrc && !b.imgFrames)))) { await buildImages(); deck.setCfg(cfg); }
   renderSettings();
   renderPorts();
   renderAll();

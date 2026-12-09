@@ -124,3 +124,11 @@ main { flex: 1; display: flex; min-height: 0; }
 .fwlog { margin: 10px 0 0; max-height: 200px; overflow: auto; background: #0b0f12; border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 11.5px/1.45 var(--mono); color: #b9c4ce; white-space: pre-wrap; word-break: break-word; }
 #log .warn { color: var(--warn); }
 .btn:disabled { opacity: .55; pointer-events: none; }
+
+.cell .full { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 15px; }
+.cell .full.tint { -webkit-mask-position: center; mask-position: center; }
+.cell .flabel { position: absolute; left: 4px; right: 4px; bottom: 10px; text-align: center; color: #fff; font: bold 20px "Segoe UI", sans-serif; text-shadow: 0 0 3px #000, 0 0 3px #000, 0 1px 4px #000; white-space: nowrap; overflow: hidden; }
+.seg { display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; }
+.seg button { flex: 1; height: 30px; background: none; border: 0; color: var(--muted); }
+.seg button.on { background: var(--accent-bg); color: var(--accent); }
+.imgbox input[type=range] { flex: 1; accent-color: var(--accent); padding: 0; border: 0; background: none; }
