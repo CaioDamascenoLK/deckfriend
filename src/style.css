@@ -143,3 +143,5 @@ main { flex: 1; display: flex; min-height: 0; }
 #animStats:empty { display: none; }
 
 #padSpeed { accent-color: var(--accent); padding: 0; border: 0; background: none; width: 100%; }
+
+.pages button.drag-over { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }

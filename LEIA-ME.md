@@ -31,6 +31,7 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 
 - Clique num botão da tela desenhada pra editar: nome, cor, ícone e ação.
 - **Duplo clique** testa o botão. **Arraste** pra trocar de lugar.
+- **Levar pra outra página**: arraste o botão até a aba da página (vai pro primeiro espaço vazio) ou segure em cima da aba pra ela abrir e solte no lugar exato. No editor também tem **Mover** e **Duplicar**.
 - Até 4 páginas de 6 botões. Na tela, as setas da barra de cima trocam de página.
 - **Girar a tela**: escolha a orientação em Configurações, ou **segure o meio da barra de cima por 1,5 s** na própria tela pra girar 180°. Em pé vira 2x3.
 - Fechar a janela deixa o app na bandeja (perto do relógio). Pra sair, botão direito no ícone.

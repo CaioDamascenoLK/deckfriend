@@ -448,6 +448,23 @@
   });
 
   // ---------------------------------------------------------- pré-visualização
+  // ---------- mover / duplicar botões entre páginas ----------
+  const isEmptyBtn = b => !b || (!b.label && !b.icon && !b.imgSrc && !isLive(b) && (!b.action || b.action.type === 'nada'));
+  const firstEmpty = ci => cfg.pages[ci].buttons.findIndex(isEmptyBtn);
+  const dragData = e => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
+  // copy = duplicar em vez de mover; devolve o espaço usado ou -1 se a página estiver cheia
+  function sendTo(fromCi, fromS, toCi, toS = null, copy = false) {
+    const src = cfg.pages[fromCi].buttons[fromS];
+    const dest = cfg.pages[toCi].buttons;
+    const slot = toS == null ? firstEmpty(toCi) : toS;
+    if (slot < 0) return -1;
+    if (copy) dest[slot] = JSON.parse(JSON.stringify(src));
+    else if (fromCi === toCi) [dest[fromS], dest[slot]] = [dest[slot], dest[fromS]];
+    else { const old = dest[slot]; dest[slot] = src; cfg.pages[fromCi].buttons[fromS] = isEmptyBtn(old) ? blankButtons()[0] : old; }
+    return slot;
+  }
+  let tabHover = null;
+
   function renderPages() {
     const box = $('#pages');
     box.innerHTML = '';
@@ -456,6 +473,26 @@
       b.textContent = text;
       if (ci === page) b.className = 'on';
       b.onclick = () => { page = ci; sel = 0; renderAll(); };
+      // arrastar um botão até a aba: solta = vai pro primeiro espaço vazio; segura = abre a página
+      b.ondragover = e => { e.preventDefault(); b.classList.add('drag-over'); };
+      b.ondragenter = () => {
+        clearTimeout(tabHover);
+        if (ci !== page) tabHover = setTimeout(() => { page = ci; sel = 0; renderPages(); renderDevice(); renderPageCard(); renderEditor(); }, 650);
+      };
+      b.ondragleave = () => { b.classList.remove('drag-over'); clearTimeout(tabHover); };
+      b.ondrop = e => {
+        e.preventDefault();
+        clearTimeout(tabHover);
+        const d = dragData(e);
+        if (!d || d.ci == null || d.ci === ci) return renderPages();
+        const slot = sendTo(d.ci, d.s, ci);
+        if (slot < 0) { toast(`${pageName(ci)} está cheia. Segure em cima da aba pra abrir e solte em cima de um botão pra trocar.`, 'err'); return renderPages(); }
+        toast(`Movido para ${pageName(ci)}`);
+        page = ci;
+        sel = slot;
+        save();
+        renderAll();
+      };
       box.append(b);
     };
     normalPages().forEach(([ci]) => tab(ci, pageName(ci)));
@@ -580,7 +617,7 @@
       }
       cell.onclick = () => { sel = s; renderDevice(); renderEditor(); };
       cell.ondblclick = () => { if (used) deck.test(gi); };
-      cell.ondragstart = e => { e.dataTransfer.setData('text/plain', String(s)); };
+      cell.ondragstart = e => { e.dataTransfer.setData('text/plain', JSON.stringify({ ci: page, s })); e.dataTransfer.effectAllowed = 'move'; };
       cell.ondragover = e => { e.preventDefault(); cell.classList.add('drag-over'); };
       cell.ondragleave = () => cell.classList.remove('drag-over');
       cell.ondrop = e => {
@@ -588,10 +625,9 @@
         cell.classList.remove('drag-over');
         const file = e.dataTransfer.files && e.dataTransfer.files[0];
         if (file) { sel = s; setImage(b, file); return; }  // arrastou uma imagem do computador
-        const from = Number(e.dataTransfer.getData('text/plain'));
-        if (Number.isNaN(from) || from === s) return renderDevice();
-        const arr = cfg.pages[page].buttons;
-        [arr[from], arr[s]] = [arr[s], arr[from]];
+        const d = dragData(e);
+        if (!d || d.ci == null || (d.ci === page && d.s === s)) return renderDevice();
+        sendTo(d.ci, d.s, page, s); // mesma página ou outra: troca de lugar
         sel = s;
         save();
         renderAll();
@@ -927,6 +963,33 @@
     clear.textContent = 'Limpar botão';
     clear.onclick = () => { cfg.pages[page].buttons[sel] = blankButtons()[0]; changed(); };
     row.append(test, clear);
+
+    // mover / duplicar pra outra página
+    const others = deckOrder().order.filter(ci => ci !== page);
+    if (others.length && !isEmptyBtn(b)) {
+      const dest = select(others.map(ci => [String(ci), pageName(ci) + (firstEmpty(ci) < 0 ? ' (cheia)' : '')]), String(others[0]), () => {});
+      const go = copy => {
+        const to = Number(dest.value);
+        const slot = sendTo(page, sel, to, null, copy);
+        if (slot < 0) return toast(`${pageName(to)} está cheia`, 'err');
+        toast(`${copy ? 'Duplicado' : 'Movido'} para ${pageName(to)}`);
+        if (!copy) { page = to; sel = slot; }
+        save();
+        renderAll();
+      };
+      const mv = document.createElement('button');
+      mv.className = 'btn';
+      mv.textContent = 'Mover';
+      mv.onclick = () => go(false);
+      const dup = document.createElement('button');
+      dup.className = 'btn';
+      dup.textContent = 'Duplicar';
+      dup.onclick = () => go(true);
+      const r2 = document.createElement('div');
+      r2.className = 'row';
+      r2.append(dest, mv, dup);
+      ed.append(field('Levar pra outra página', r2, 'Ou arraste o botão até a aba da página (segure em cima da aba pra abrir e escolher o lugar).'));
+    }
     ed.append(row);
   }
 
@@ -1167,10 +1230,13 @@
   // ---------------------------------------------------------- início
   function renderAll() { renderPages(); renderDevice(); renderEditor(); renderPageCard(); }
   // prepara o que faltar: imagens antigas, ícones embutidos que ainda não viraram imagem (firmware 13+)
-  if (cfg.pages.some(p => p.buttons.some(b => b.img || ((b.imgSrc || b.icon) && !b.imgFrames) || (b.imgFrames && b.imgFull === undefined)))) { await buildImages(); deck.setCfg(cfg); }
   renderSettings();
   renderPorts();
   renderAll();
   renderUpd();
   obsConnect();
+  // prepara em segundo plano o que faltar (a tela não espera por isso)
+  if (cfg.pages.some(p => p.buttons.some(b => b.img || ((b.imgSrc || b.icon) && !b.imgFrames) || (b.imgFrames && b.imgFull === undefined)))) {
+    buildImages().then(() => deck.setCfg(cfg));
+  }
 })();
