@@ -29,5 +29,7 @@ contextBridge.exposeInMainWorld('deck', {
   updateGet: () => inv('update:get'),
   updateCheck: () => inv('update:check'),
   updateInstall: () => inv('update:install'),
-  onUpdate: on('update')
+  onUpdate: on('update'),
+  foregroundApp: () => inv('apps:foreground'),
+  openApps: () => inv('apps:open')
 });

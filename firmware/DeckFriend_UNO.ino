@@ -17,14 +17,15 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 6
+#define FW_VERSION 7
 #define BAUD 500000  // 4x mais rápido que 115200 (o UNO aguenta: divisão exata em 16 MHz)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
 // o firmware tem uma caixa própria (LBUF) e vai passando os bytes pra ela enquanto desenha.
 // O PC nunca manda mais que CHUNK bytes sem receber "a", então nada transborda.
 #define LBUF 208
-#define CHUNK 200
+#define CHUNK 100   // o UNO avisa "a" a cada 100 bytes
+#define WINDOW 2    // e o PC pode ter 2 pedaços a caminho (200 bytes cabem na caixa)
 
 MCUFRIEND_kbv tft;
 
@@ -45,7 +46,7 @@ TouchScreen ts(XP, YP, XM, YM, 300);
 
 // ---------- layout ----------
 #define PER_PAGE 6
-#define MAX_PAGES 4
+#define MAX_PAGES 8   // páginas normais + pastas
 #define MAX_BTN (PER_PAGE * MAX_PAGES)
 #define LABEL_LEN 12
 #define BAR_H 30
@@ -55,7 +56,10 @@ TouchScreen ts(XP, YP, XM, YM, 300);
 // ---------- EEPROM ----------
 #define EE_PAGES 3
 #define EE_BTN 4
-#define EE_ROT 400
+#define EE_ROT 1000
+#define EE_BRIGHT 1001
+#define EE_SLEEP 1002
+#define EE_NAV 1003
 #define BTN_SIZE 16  // cor(2) + icone(1) + flags(1) + texto(12)
 #define FLAG_REPEAT 1  // segurar repete
 #define FLAG_FULL 2    // imagem ocupa o botão inteiro
@@ -72,7 +76,13 @@ TouchScreen ts(XP, YP, XM, YM, 300);
 // ---------- estado ----------
 uint8_t rot = ROTACAO_PADRAO;
 uint8_t page = 0;
-uint8_t pages = 1;
+uint8_t pages = 1;      // total (páginas + pastas)
+uint8_t nav = 1;        // páginas normais (as setas só andam nelas); as pastas vêm depois
+uint8_t parentPage = 0; // de onde a pasta foi aberta
+uint8_t bright = 100;   // brilho por software (%)
+uint8_t sleepMin = 0;   // minutos sem toque até apagar (0 = nunca)
+bool sleeping = false;
+unsigned long lastActivity = 0;
 uint8_t lit[MAX_BTN / 8];
 char msg[24] = "";
 unsigned long lastKeep = 0;
@@ -119,6 +129,8 @@ const Def DEFS[PER_PAGE] PROGMEM = {
 void eeInit() {
   if (EEPROM.read(0) == 'D' && EEPROM.read(1) == 'K' && EEPROM.read(2) == 2) {
     pages = constrain(EEPROM.read(EE_PAGES), 1, MAX_PAGES);
+    nav = EEPROM.read(EE_NAV);
+    if (nav < 1 || nav > pages) nav = pages;
     return;
   }
   // primeira vez: grava uma página de exemplo
@@ -159,6 +171,10 @@ void loadBtn(uint8_t i, uint16_t &color, uint8_t &icon, char* label) {
 
 // converte a cor certa (RGB565) para a ordem da tela na hora de desenhar
 uint16_t px(uint16_t c) {
+  if (bright < 100) {  // escurece por software (a luz de fundo do shield não é controlável)
+    uint16_t r = ((c >> 11) * bright) / 100, g = (((c >> 5) & 63) * bright) / 100, b = ((c & 31) * bright) / 100;
+    c = (r << 11) | (g << 5) | b;
+  }
 #if TROCAR_VERMELHO_AZUL
   return (c >> 11) | (c & 0x07E0) | (uint16_t)(c << 11);
 #else
@@ -341,6 +357,7 @@ void iconCenter(uint8_t s, bool hasLabel, int &cx, int &cy) {
 
 // borda branca + bolinha verde quando o botão está "aceso" (não apaga a imagem)
 void drawLit(uint8_t s) {
+  if (sleeping) return;
   int x, y, w, h;
   cellRect(s, x, y, w, h);
   uint8_t gi = page * PER_PAGE + s;
@@ -350,9 +367,9 @@ void drawLit(uint8_t s) {
   loadBtn(gi, color, icon, label);
   if (!label[0] && !icon) return;
   bool on = isLit(gi);
-  tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, on ? 0xFFFF : C_BG);
-  tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, on ? 0xFFFF : C_BG);
-  if (!(btnFlags(gi) & FLAG_FULL)) tft.fillCircle(x + w - 11, y + 11, 5, on ? C_ON : px(color));
+  tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, on ? px(0xFFFF) : C_BG);
+  tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, on ? px(0xFFFF) : C_BG);
+  if (!(btnFlags(gi) & FLAG_FULL)) tft.fillCircle(x + w - 11, y + 11, 5, on ? px(C_ON) : px(color));
 }
 
 // contorno por dentro enquanto o dedo está em cima (também não apaga a imagem)
@@ -365,18 +382,19 @@ void drawPress(uint8_t s, bool on) {
   uint8_t gi = page * PER_PAGE + s;
   loadBtn(gi, color, icon, label);
   if (btnFlags(gi) & FLAG_FULL) {  // imagem no botão todo: não dá pra desenhar por dentro
-    uint16_t r = on ? px(C_ACCENT) : (isLit(gi) ? 0xFFFF : C_BG);
+    uint16_t r = on ? px(C_ACCENT) : (isLit(gi) ? px(0xFFFF) : C_BG);
     tft.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 12, r);
     tft.drawRoundRect(x - 1, y - 1, w + 2, h + 2, 11, r);
     return;
   }
-  uint16_t c = on ? (isLight(color) ? 0x0000 : 0xFFFF) : px(color);
+  uint16_t c = on ? (isLight(color) ? 0x0000 : px(0xFFFF)) : px(color);
   tft.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 8, c);
   tft.drawRoundRect(x + 3, y + 3, w - 6, h - 6, 7, c);
   tft.drawRoundRect(x + 4, y + 4, w - 8, h - 8, 6, c);
 }
 
 void drawButton(uint8_t s) {
+  if (sleeping) return;
   int x, y, w, h;
   cellRect(s, x, y, w, h);
   uint8_t gi = page * PER_PAGE + s;
@@ -386,7 +404,7 @@ void drawButton(uint8_t s) {
   loadBtn(gi, color, icon, label);
   tft.fillRect(x - 2, y - 2, w + 4, h + 4, C_BG);
   if (!label[0] && !icon) {
-    tft.drawRoundRect(x, y, w, h, 10, C_EMPTY);
+    tft.drawRoundRect(x, y, w, h, 10, px(C_EMPTY));
     return;
   }
   uint16_t bg = color;
@@ -395,12 +413,12 @@ void drawButton(uint8_t s) {
   if (isLit(gi)) drawLit(s);
   int cx, cy;
   iconCenter(s, label[0], cx, cy);
-  if (icon && icon != ICON_IMG) drawIcon(icon, cx, cy, fg, px(bg));
+  if (icon && icon != ICON_IMG) drawIcon(icon, cx, cy, px(fg), px(bg));
   if (label[0]) {
     uint8_t len = strlen(label);
     uint8_t size = len <= 7 ? 2 : 1;
     tft.setTextSize(size);
-    tft.setTextColor(fg);
+    tft.setTextColor(px(fg));
     int tw = len * 6 * size;
     int ty = icon ? y + h - (size == 2 ? 24 : 18) : y + h / 2 - 4 * size;
     tft.setCursor(cx - tw / 2, ty);
@@ -408,28 +426,38 @@ void drawButton(uint8_t s) {
   }
 }
 
+bool inFolder() { return page >= nav; }
+bool showLeft() { return inFolder() || nav > 1; }
+bool showRight() { return !inFolder() && nav > 1; }
+
 void drawBar() {
+  if (sleeping) return;
   int W = tft.width();
-  tft.fillRect(0, 0, W, BAR_H, C_BAR);
+  tft.fillRect(0, 0, W, BAR_H, px(C_BAR));
   tft.setTextSize(1);
-  if (pages > 1) {
-    tft.fillTriangle(16, BAR_H / 2, 26, BAR_H / 2 - 7, 26, BAR_H / 2 + 7, page > 0 ? 0xFFFF : C_EMPTY);
-    tft.fillTriangle(W - 16, BAR_H / 2, W - 26, BAR_H / 2 - 7, W - 26, BAR_H / 2 + 7, page < pages - 1 ? 0xFFFF : C_EMPTY);
-    int dx = W / 2 - (pages - 1) * 6;
-    for (uint8_t p = 0; p < pages; p++) {
+  if (showLeft()) tft.fillTriangle(16, BAR_H / 2, 26, BAR_H / 2 - 7, 26, BAR_H / 2 + 7, (inFolder() || page > 0) ? px(0xFFFF) : px(C_EMPTY));
+  if (showRight()) tft.fillTriangle(W - 16, BAR_H / 2, W - 26, BAR_H / 2 - 7, W - 26, BAR_H / 2 + 7, page < nav - 1 ? px(0xFFFF) : px(C_EMPTY));
+  if (inFolder()) {  // pasta: "voltar" no lugar das bolinhas
+    tft.setTextColor(px(C_MUTED));
+    tft.setCursor(32, BAR_H / 2 - 3);
+    tft.print(F("voltar"));
+  } else if (nav > 1) {
+    int dx = W / 2 - (nav - 1) * 6;
+    for (uint8_t p = 0; p < nav; p++) {
       if (p == page) tft.fillCircle(dx + p * 12, BAR_H - 6, 3, px(C_ACCENT));
-      else tft.drawCircle(dx + p * 12, BAR_H - 6, 2, C_MUTED);
+      else tft.drawCircle(dx + p * 12, BAR_H - 6, 2, px(C_MUTED));
     }
   }
-  tft.setTextColor(0xFFFF);
+  tft.setTextColor(px(0xFFFF));
   const char* t = msg[0] ? msg : "DeckFriend";
   int tw = strlen(t) * 6;
-  tft.setCursor(W / 2 - tw / 2, pages > 1 ? 6 : 11);
+  tft.setCursor(W / 2 - tw / 2, (nav > 1 && !inFolder()) ? 6 : 11);
   tft.print(t);
-  tft.fillCircle(W - (pages > 1 ? ARROW_W + 4 : 14), BAR_H / 2, 4, online ? C_ON : px(C_OFF));
+  tft.fillCircle(W - (showRight() ? ARROW_W + 4 : 14), BAR_H / 2, 4, online ? px(C_ON) : px(C_OFF));
 }
 
 void drawPage() {
+  if (sleeping) return;
   tft.fillRect(0, BAR_H, tft.width(), tft.height() - BAR_H, C_BG);
   drawBar();
   for (uint8_t s = 0; s < PER_PAGE; s++) drawButton(s);
@@ -448,7 +476,7 @@ void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len, uint8_t mode) {
   binPx = 0;
   tripN = 0;
   chunkN = 0;
-  binShow = (gi < MAX_BTN) && (gi / PER_PAGE == page) && w && h;
+  binShow = !sleeping && (gi < MAX_BTN) && (gi / PER_PAGE == page) && w && h;
   if (binShow) {
     uint16_t c;
     uint8_t ic;
@@ -515,8 +543,8 @@ bool readTouch(int &x, int &y) {
 // -1 nada, 0..5 botão, 100 voltar página, 101 avançar página, 102 meio da barra
 int8_t hitTest(int x, int y) {
   if (y < BAR_H + 4) {
-    if (pages > 1 && x < ARROW_W) return 100;
-    if (pages > 1 && x > tft.width() - ARROW_W) return 101;
+    if (showLeft() && x < ARROW_W) return 100;
+    if (showRight() && x > tft.width() - ARROW_W) return 101;
     return 102;
   }
   for (uint8_t s = 0; s < PER_PAGE; s++) {
@@ -537,6 +565,7 @@ bool slotUsed(uint8_t s) {
 
 void goPage(uint8_t p) {
   if (p >= pages || p == page) return;
+  if (p >= nav && page < nav) parentPage = page;  // entrou numa pasta: lembra de onde veio
   page = p;
   drawPage();
   Serial.print(F("G,"));
@@ -551,6 +580,20 @@ void setRot(uint8_t r) {
   drawPage();
   Serial.print(F("O,"));
   Serial.println(rot);
+}
+
+void goSleep() {
+  if (sleeping) return;
+  sleeping = true;
+  tft.fillScreen(C_BG);
+  Serial.println(F("Z,1"));  // avisa o PC (para os GIFs)
+}
+
+void wake() {
+  if (!sleeping) return;
+  sleeping = false;
+  lastActivity = millis();
+  drawPage();  // pede as imagens de novo (W)
 }
 
 void sendPress(uint8_t s) {
@@ -573,7 +616,16 @@ void handleTouch() {
       holdDone = true;  // segurou o meio da barra: gira 180 graus
       setRot(rot ^ 2);
     }
+    if (!touching && sleeping) {  // primeiro toque só acorda a tela
+      touching = true;
+      downOn = -1;
+      downRepeat = false;
+      holdDone = true;
+      wake();
+      return;
+    }
     if (!touching) {
+      lastActivity = now;
       touching = true;
       touchStart = now;
       holdDone = false;
@@ -597,17 +649,19 @@ void handleTouch() {
     if (s >= 0 && s < PER_PAGE) {
       drawPress(s, false);
       if (!downRepeat) sendPress(s);  // botão normal dispara ao soltar
-    } else if (s == 100 && page > 0) goPage(page - 1);
-    else if (s == 101) goPage(page + 1);
+    } else if (s == 100) {
+      if (inFolder()) goPage(parentPage);
+      else if (page > 0) goPage(page - 1);
+    } else if (s == 101 && page < nav - 1) goPage(page + 1);
   }
 }
 
 // =====================================================================
 //  Serial (protocolo com o app do PC)
-//  PC -> UNO:  H | K | N,pags | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
+//  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
-//  UNO -> PC:  R (ligou) | DECK,1,6,4,versao,pedaco | A (ok) | a (manda mais um pedaço) | P,i (apertou)
+//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
 void handleLine(char* s) {
@@ -624,17 +678,43 @@ void handleLine(char* s) {
       Serial.print(',');
       Serial.print(FW_VERSION);
       Serial.print(',');
-      Serial.println(CHUNK);
+      Serial.print(CHUNK);
+      Serial.print(',');
+      Serial.println(WINDOW);
       return;
     case 'K':
       return;
-    case 'N': {
-      uint8_t n = constrain(atoi(a), 1, MAX_PAGES);
-      pages = n;
-      EEPROM.update(EE_PAGES, n);
+    case 'N': {  // N,paginas_normais,total
+      char* tok = strtok(a, ",");
+      uint8_t nv = tok ? constrain(atoi(tok), 1, MAX_PAGES) : 1;
+      tok = strtok(NULL, ",");
+      uint8_t tot = tok ? constrain(atoi(tok), nv, MAX_PAGES) : nv;
+      nav = nv;
+      pages = tot;
+      EEPROM.update(EE_PAGES, tot);
+      EEPROM.update(EE_NAV, nv);
       if (page >= pages) page = 0;
       break;
     }
+    case 'L': {  // brilho %
+      uint8_t b = constrain(atoi(a), 10, 100);
+      if (b != bright) {
+        bright = b;
+        EEPROM.update(EE_BRIGHT, b);
+        tft.fillScreen(C_BG);
+        drawPage();
+      }
+      break;
+    }
+    case 'Z':  // minutos até apagar (0 = nunca)
+      sleepMin = atoi(a);
+      EEPROM.update(EE_SLEEP, sleepMin);
+      lastActivity = millis();
+      break;
+    case 'Q':  // apagar / acender agora
+      if (sleeping) wake();
+      else goSleep();
+      break;
     case 'B': {
       char* tok = strtok(a, ",");
       if (!tok) break;
@@ -749,6 +829,11 @@ void setup() {
   rot = (r <= 3) ? r : ROTACAO_PADRAO;
   tft.setRotation(rot);
   tft.fillScreen(C_BG);
+  uint8_t b = EEPROM.read(EE_BRIGHT);
+  bright = (b >= 10 && b <= 100) ? b : 100;
+  uint8_t z = EEPROM.read(EE_SLEEP);
+  sleepMin = (z <= 120) ? z : 0;
+  lastActivity = millis();
   eeInit();
   drawPage();
   Serial.println('R');
@@ -763,6 +848,7 @@ void loop() {
     lineLen = 0;
   }
   handleTouch();
+  if (!sleeping && sleepMin && millis() - lastActivity > sleepMin * 60000UL) goSleep();
   if (online && millis() - lastKeep > 5000) {
     online = false;
     msg[0] = 0;

@@ -1,4 +1,4 @@
-# DeckFriend v0.4
+# DeckFriend v0.5
 
 Stream Deck caseiro: Arduino UNO + shield TFT 2.4" touch + um app no PC.
 
@@ -35,6 +35,18 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 - **Girar a tela**: escolha a orientação em Configurações, ou **segure o meio da barra de cima por 1,5 s** na própria tela pra girar 180°. Em pé vira 2x3.
 - Fechar a janela deixa o app na bandeja (perto do relógio). Pra sair, botão direito no ícone.
 
+### Pastas
+**+ pasta** cria uma pasta (até 8 páginas + pastas no total). Um botão com a ação **"Abrir pasta"** entra nela; no deck, a seta da esquerda vira **"voltar"**.
+
+### Página por programa
+Em cada página ou pasta, **"Abrir sozinha quando eu estiver usando"**: escreva o nome do programa (ex: `obs64, Discord`) ou clique em **"Pegar o programa em foco"** e clique no programa em 3 segundos. Quando você sai dele, o deck volta pra onde estava.
+
+### Macros
+Ação **"Macro"**: vários passos em ordem (atalho, abrir, esperar, OBS, mídia...). Ex: abrir o OBS → esperar 3000 ms → trocar de cena → mutar o mic.
+
+### Brilho e descanso
+Em Configurações: **brilho** de 20% a 100% (a luz de fundo do shield não é controlável, então o deck desenha tudo mais escuro) e **apagar a tela** depois de X minutos sem tocar. O primeiro toque só acorda. Também tem a ação **"Apagar / acender a tela"**.
+
 ### Ações
 | Ação | Exemplo |
 |---|---|
@@ -46,6 +58,9 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 | Rodar comando | `code C:\projetos\rune` |
 | OBS Studio | gravar, live, trocar cena, mutar fonte, salvar replay |
 | Ir para página | pula pra outra página do deck |
+| Abrir pasta | entra numa pasta |
+| Macro | várias ações em sequência |
+| Apagar / acender a tela | descansa a tela na hora |
 
 ### Imagens e GIFs
 No editor, **"Escolher imagem ou GIF…"** (ou arraste o arquivo direto em cima do botão). PNG com fundo transparente fica melhor.

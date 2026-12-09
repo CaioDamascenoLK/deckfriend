@@ -13,7 +13,7 @@ let autoUpdater = null;
 try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* rodando sem o pacote */ }
 
 const PER_PAGE = 6;
-const MAX_PAGES = 4;
+const MAX_PAGES = 8; // páginas + pastas (o firmware 7 guarda até 8)
 const KNOWN_VIDS = ['2341', '2a03', '1a86', '0403', '10c4', '239a'];
 
 let win = null;
@@ -31,6 +31,8 @@ function defaultCfg() {
     barMode: 'relogio',
     barText: '',
     startHidden: false,
+    brightness: 100,
+    sleepMin: 0,
     obs: { url: 'ws://127.0.0.1:4455', password: '', enabled: false },
     pages: [
       { buttons: [
@@ -57,7 +59,7 @@ function loadCfg() {
   try { cfg = JSON.parse(fs.readFileSync(cfgFile(), 'utf8')); } catch { cfg = defaultCfg(); }
   cfg = Object.assign(defaultCfg(), cfg);
   cfg.pages = (cfg.pages || []).slice(0, MAX_PAGES);
-  if (!cfg.pages.length) cfg.pages = [{ buttons: [] }];
+  if (!cfg.pages.some(p => !isFolder(p))) cfg.pages.unshift({ buttons: [] }); // sempre pelo menos 1 página normal
   for (const p of cfg.pages) {
     p.buttons = (p.buttons || []).slice(0, PER_PAGE);
     while (p.buttons.length < PER_PAGE) p.buttons.push(empty());
@@ -67,7 +69,15 @@ function saveCfg() {
   fs.mkdirSync(path.dirname(cfgFile()), { recursive: true });
   fs.writeFileSync(cfgFile(), JSON.stringify(cfg, null, 2));
 }
-const buttonAt = i => { const p = cfg.pages[Math.floor(i / PER_PAGE)]; return p && p.buttons[i % PER_PAGE]; };
+// No deck, as páginas normais vêm primeiro e as pastas depois (as setas só andam nas normais).
+const isFolder = p => !!p && p.kind === 'pasta';
+function deckOrder() {
+  const nav = [], fol = [];
+  cfg.pages.forEach((p, i) => (isFolder(p) ? fol : nav).push(i));
+  return { order: nav.concat(fol).slice(0, MAX_PAGES), nav: Math.max(1, nav.length) };
+}
+const deckPageOf = cfgIdx => deckOrder().order.indexOf(cfgIdx);
+const buttonAt = gi => { const o = deckOrder().order; const p = cfg.pages[o[Math.floor(gi / PER_PAGE)]]; return p && p.buttons[gi % PER_PAGE]; };
 
 function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
 const log = (text, kind = 'info') => send('log', { text, kind, t: Date.now() });
@@ -81,6 +91,9 @@ using System;
 using System.Runtime.InteropServices;
 public static class DeckKeys {
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static uint ForegroundPid() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; }
   static bool Ext(byte k) { return (k >= 0x21 && k <= 0x2E) || k == 0x5B || k == 0x5C || (k >= 0xA6 && k <= 0xB7); }
   public static void Press(byte[] keys) {
     foreach (byte k in keys) keybd_event(k, 0, Ext(k) ? 1u : 0u, UIntPtr.Zero);
@@ -96,6 +109,13 @@ while ($true) {
     if ($l.StartsWith('K ')) {
       [byte[]]$ks = @($l.Substring(2).Split(',') | ForEach-Object { [byte][int]$_ })
       [DeckKeys]::Press($ks)
+    } elseif ($l -eq 'F') {
+      $n = ''
+      try { $n = (Get-Process -Id ([DeckKeys]::ForegroundPid())).ProcessName } catch { }
+      [Console]::Out.WriteLine('FG ' + $n)
+    } elseif ($l -eq 'L') {
+      $n = (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty ProcessName -Unique) -join '|'
+      [Console]::Out.WriteLine('APPS ' + $n)
     } elseif ($l.StartsWith('T ')) {
       $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.Substring(2)))
       [System.Windows.Forms.SendKeys]::SendWait($t)
@@ -110,7 +130,18 @@ function keyHelper() {
   const file = path.join(os.tmpdir(), 'deckfriend_teclas.ps1');
   fs.writeFileSync(file, PS_HELPER);
   ps = spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
-  ps.stdout.on('data', d => { const s = d.toString().trim(); if (s.startsWith('ERRO')) log('Teclado: ' + s, 'err'); });
+  let buf = '';
+  ps.stdout.on('data', d => {
+    buf += d.toString();
+    let k;
+    while ((k = buf.indexOf('\n')) >= 0) {
+      const s = buf.slice(0, k).trim();
+      buf = buf.slice(k + 1);
+      if (s.startsWith('ERRO')) log('Teclado: ' + s, 'err');
+      else if (s.startsWith('FG ')) resolveAsk('FG', s.slice(3).trim());
+      else if (s.startsWith('APPS ')) resolveAsk('APPS', s.slice(5).split('|').filter(Boolean));
+    }
+  });
   ps.on('exit', () => { ps = null; });
   return ps;
 }
@@ -135,6 +166,21 @@ function parseCombo(str) {
   if (!out.length) throw new Error('Atalho vazio');
   return out;
 }
+// perguntas ao PowerShell (programa em foco, janelas abertas)
+const asks = { FG: [], APPS: [] };
+function resolveAsk(kind, val) { const list = asks[kind]; asks[kind] = []; list.forEach(r => r(val)); }
+function ask(kind, cmd) {
+  const p = keyHelper();
+  if (!p) return Promise.resolve(kind === 'APPS' ? [] : '');
+  return new Promise(res => {
+    asks[kind].push(res);
+    if (asks[kind].length === 1) p.stdin.write(cmd + '\n');
+    setTimeout(() => res(kind === 'APPS' ? [] : ''), 3000);
+  });
+}
+const foregroundApp = () => ask('FG', 'F');
+const openApps = () => ask('APPS', 'L');
+
 function pressKeys(codes) {
   const p = keyHelper();
   if (!p) throw new Error('Atalhos de teclado só funcionam no Windows por enquanto');
@@ -152,40 +198,68 @@ const lit = new Map();
 const lastLog = new Map();
 let obsState = { connected: false, record: false, stream: false, scene: '', mutes: {} };
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const runningMacros = new Set();
+
+// executa UMA ação (também usada pelos passos de macro)
+async function doAction(a) {
+  switch (a.type) {
+    case 'nada': break;
+    case 'midia': pressKeys([VK[a.key]]); break;
+    case 'atalho': pressKeys(parseCombo(a.keys)); break;
+    case 'texto': typeText(a.text || ''); break;
+    case 'site': if (!/^[a-z]+:\/\//i.test(a.url || '')) throw new Error('O link precisa começar com http:// ou https://'); await shell.openExternal(a.url); break;
+    case 'abrir': {
+      if (!a.path) throw new Error('Escolha o programa ou arquivo');
+      if (a.args && a.args.trim()) spawn(a.path, a.args.match(/"[^"]*"|\S+/g).map(x => x.replace(/^"|"$/g, '')), { detached: true, stdio: 'ignore', cwd: path.dirname(a.path) }).unref();
+      else { const err = await shell.openPath(a.path); if (err) throw new Error(err); }
+      break;
+    }
+    case 'comando': {
+      if (!a.cmd) throw new Error('Comando vazio');
+      const p = spawn(a.cmd, { shell: true, detached: true, stdio: 'ignore', windowsHide: true });
+      p.on('error', e => log('Comando falhou: ' + e.message, 'err'));
+      p.unref();
+      break;
+    }
+    case 'pagina':
+    case 'pasta': {
+      const di = deckPageOf(Number(a.type === 'pasta' ? a.folder : (Number(a.page) || 1) - 1));
+      if (di < 0) throw new Error(a.type === 'pasta' ? 'Essa pasta não existe mais' : 'Essa página não existe mais');
+      if (serial.ready) { autoSwitch.active = null; queueLine('G,' + di); }
+      break;
+    }
+    case 'tela': if (serial.ready) queueLine('Q'); break;
+    case 'esperar': await sleep(Math.max(0, Math.min(60000, Number(a.ms) || 0))); break;
+    case 'obs': send('obs:do', a); await sleep(120); break;
+    case 'macro': {
+      for (const step of a.steps || []) {
+        if (step.type === 'macro') continue; // macro dentro de macro, não
+        await doAction(step);
+        await sleep(40); // um respiro entre os passos (atalhos seguidos às vezes se atropelam)
+      }
+      break;
+    }
+  }
+}
+
 async function runAction(i, fromDeck) {
   const b = buttonAt(i);
   if (!b) return;
   const a = b.action || { type: 'nada' };
+  if (a.type === 'macro') {
+    if (runningMacros.has(i)) return; // já está rodando: ignora o toque repetido
+    runningMacros.add(i);
+  }
   try {
-    switch (a.type) {
-      case 'nada': break;
-      case 'midia': pressKeys([VK[a.key]]); break;
-      case 'atalho': pressKeys(parseCombo(a.keys)); break;
-      case 'texto': typeText(a.text || ''); break;
-      case 'site': if (!/^[a-z]+:\/\//i.test(a.url || '')) throw new Error('O link precisa começar com http:// ou https://'); await shell.openExternal(a.url); break;
-      case 'abrir': {
-        if (!a.path) throw new Error('Escolha o programa ou arquivo');
-        if (a.args && a.args.trim()) spawn(a.path, a.args.match(/"[^"]*"|\S+/g).map(s => s.replace(/^"|"$/g, '')), { detached: true, stdio: 'ignore', cwd: path.dirname(a.path) }).unref();
-        else { const err = await shell.openPath(a.path); if (err) throw new Error(err); }
-        break;
-      }
-      case 'comando': {
-        if (!a.cmd) throw new Error('Comando vazio');
-        const p = spawn(a.cmd, { shell: true, detached: true, stdio: 'ignore', windowsHide: true });
-        p.on('error', e => log('Comando falhou: ' + e.message, 'err'));
-        p.unref();
-        break;
-      }
-      case 'pagina': if (serial.ready) queueLine('G,' + Math.max(0, Math.min(cfg.pages.length - 1, (Number(a.page) || 1) - 1))); break;
-      case 'obs': send('obs:do', a); break;
-    }
+    await doAction(a);
     if (b.toggle && a.type !== 'obs' && !b.repeat) setLit(i, !lit.get(i));
     const now = Date.now();
     if (!b.repeat || now - (lastLog.get(i) || 0) > 1500) log(`${fromDeck ? 'Apertou' : 'Testou'}: ${b.label || 'botão ' + (i + 1)}${b.repeat && fromDeck ? ' (segurando repete)' : ''}`, 'press');
     lastLog.set(i, now);
   } catch (e) {
     log(`${b.label || 'Botão'}: ${e.message}`, 'err');
-  }
+  } finally { runningMacros.delete(i); }
 }
 
 function setLit(i, v) {
@@ -196,10 +270,10 @@ function setLit(i, v) {
   send('lit', [...lit.entries()]);
 }
 function applyObsLit() {
-  cfg.pages.forEach((p, pi) => p.buttons.forEach((b, s) => {
+  deckOrder().order.forEach((ci, di) => cfg.pages[ci].buttons.forEach((b, s) => {
     const a = b.action || {};
     if (a.type !== 'obs') return;
-    const i = pi * PER_PAGE + s;
+    const i = di * PER_PAGE + s;
     let v = false;
     if (obsState.connected) {
       if (a.op === 'gravar') v = obsState.record;
@@ -212,7 +286,7 @@ function applyObsLit() {
 }
 
 // ---------------------------------------------------------------- serial
-const serial = { port: null, path: null, ready: false, queue: [], waiting: null, timer: null, fwVersion: null, flashing: false };
+const serial = { port: null, path: null, ready: false, queue: [], timer: null, waitLine: false, inflight: 0, window: 1, chunk: 60, fwVersion: null, flashing: false, deckPage: 0 };
 
 function hex565(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
@@ -226,12 +300,31 @@ function queueLine(l, img) {
   serial.queue.push({ line: l, img });
   pump();
 }
+// Fila de envio. Linha de texto: manda e espera "A". Pedaços de imagem: podem ir até
+// "janela" pedaços sem esperar (o UNO tem caixa pra isso), e cada um volta como "a" (ou "A" no último).
+function armTimer() {
+  clearTimeout(serial.timer);
+  if (serial.waitLine || serial.inflight) serial.timer = setTimeout(() => { serial.waitLine = false; serial.inflight = 0; pump(); }, 800);
+}
 function pump() {
-  if (!serial.port || serial.waiting || !serial.queue.length) return;
-  const it = serial.queue.shift();
-  serial.waiting = setTimeout(() => { serial.waiting = null; pump(); }, 600);
-  if (it.img && it.line) serial.imgActive = it.img;
-  serial.port.write(it.bin ? it.bin : it.line + '\n');
+  if (!serial.port) return;
+  while (serial.queue.length) {
+    const it = serial.queue[0];
+    if (it.bin) {
+      if (serial.waitLine || serial.inflight >= serial.window) break;
+      serial.queue.shift();
+      serial.inflight++;
+      serial.port.write(it.bin);
+      continue;
+    }
+    if (serial.waitLine || serial.inflight) break;
+    serial.queue.shift();
+    if (it.img) serial.imgActive = it.img;
+    serial.waitLine = true;
+    serial.port.write(it.line + '\n');
+    break;
+  }
+  armTimer();
 }
 
 // Imagens: o UNO não tem memória pra guardar, então o PC manda toda vez que a página aparece.
@@ -315,7 +408,8 @@ function sendImages(pg) {
   stopAnims();
   // descarta imagens que ainda nem começaram (a página mudou de novo)
   serial.queue = serial.queue.filter(it => !it.img || it.img === serial.imgActive);
-  const p = cfg.pages[pg];
+  serial.deckPage = pg;
+  const p = cfg.pages[deckOrder().order[pg]];
   if (!p) return;
   p.buttons.forEach((b, s) => {
     const frames = framesOf(b);
@@ -344,20 +438,25 @@ function sendImages(pg) {
   pump();
 }
 function gotAck() {
-  if (serial.waiting) { clearTimeout(serial.waiting); serial.waiting = null; }
+  if (serial.waitLine) serial.waitLine = false;
+  else if (serial.inflight > 0) serial.inflight--;
   pump();
 }
 
 function sendConfig() {
-  queueLine('N,' + cfg.pages.length);
-  cfg.pages.forEach((p, pi) => p.buttons.forEach((b, s) => {
+  const { order, nav } = deckOrder();
+  queueLine(`N,${nav},${order.length}`);
+  order.forEach((ci, pi) => cfg.pages[ci].buttons.forEach((b, s) => {
     const hasImg = !!(b.imgSrc && b.imgFrames && b.imgFrames.length);
     const used = b.label || b.icon || hasImg;
     const icon = hasImg ? 255 : (b.icon | 0);
     const flags = (b.repeat ? 1 : 0) | (hasImg && b.imgMode === 'full' ? 2 : 0);
     queueLine(`B,${pi * PER_PAGE + s},${used ? hex565(b.color) : '0'},${used ? icon : 0},${flags},${ascii(b.label).slice(0, 11)}`);
   }));
-  for (let i = cfg.pages.length * PER_PAGE; i < MAX_PAGES * PER_PAGE; i++) queueLine(`B,${i},0,0,0,`);
+  const maxDeck = (serial.fwVersion || 0) >= 7 ? MAX_PAGES : 4;
+  for (let i = order.length * PER_PAGE; i < maxDeck * PER_PAGE; i++) queueLine(`B,${i},0,0,0,`);
+  queueLine('L,' + Math.max(10, Math.min(100, cfg.brightness | 0 || 100)));
+  queueLine('Z,' + Math.max(0, Math.min(120, cfg.sleepMin | 0)));
   for (const [i, v] of lit) queueLine(`S,${i},${v ? 1 : 0}`);
   queueLine('O,' + ((cfg.rotation | 0) & 3));
   queueLine('D');
@@ -430,12 +529,13 @@ async function connect() {
   } finally { connecting = false; }
 }
 function onClose() {
-  if (serial.waiting) clearTimeout(serial.waiting);
+  clearTimeout(serial.timer);
+  serial.waitLine = false;
+  serial.inflight = 0;
   stopAnims();
   const wasReady = serial.ready;
   serial.port = null;
   serial.ready = false;
-  serial.waiting = null;
   serial.queue = [];
   if (wasReady && !serial.flashing) log('UNO desconectado', 'err');
   status();
@@ -460,6 +560,7 @@ function onLine(raw) {
     serial.ready = true;
     serial.fwVersion = Number(l.split(',')[4]) || 2;  // a v0.2 não mandava a versão
     serial.chunk = Number(l.split(',')[5]) || 60;     // tamanho do pedaço que o UNO aguenta
+    serial.window = Number(l.split(',')[6]) || 1;     // quantos pedaços podem ir sem esperar
     serial.quiet = false;
     if (serial.fwVersion < fw.bundledVersion()) log(`O deck está com o firmware ${serial.fwVersion}; tem o ${fw.bundledVersion()} pra gravar.`, 'warn');
     status();
@@ -468,7 +569,15 @@ function onLine(raw) {
     return;
   }
   if (l.startsWith('P,')) { const i = Number(l.slice(2)); if (!Number.isNaN(i)) runAction(i, true); return; }
-  if (l.startsWith('G,')) { send('deckPage', Number(l.slice(2))); return; }
+  if (l.startsWith('G,')) {
+    const dp = Number(l.slice(2));
+    serial.deckPage = dp;
+    if (autoSwitch.active != null && dp !== autoSwitch.active) autoSwitch.active = null; // trocou na mão
+    const ci = deckOrder().order[dp];
+    if (ci != null) send('deckPage', ci);
+    return;
+  }
+  if (l === 'Z,1') { stopAnims(); return; } // a tela apagou
   if (l.startsWith('O,')) { // girou pela própria tela
     const r = Number(l.slice(2)) & 3;
     if (cfg.rotation !== r) { cfg.rotation = r; saveCfg(); send('rotation', r); }
@@ -479,8 +588,37 @@ function onLine(raw) {
 setInterval(() => {
   if (serial.flashing) return;
   if (!serial.port) { connect(); return; }
-  if (serial.ready) { queueLine('K'); sendBar(false); }
+  if (serial.ready) {
+    if (!serial.queue.length && !serial.inflight && !serial.waitLine) queueLine('K'); // com GIF rodando, os X já mantêm o deck "online"
+    sendBar(false);
+  }
 }, 2000);
+
+// ---------------------------------------------------------------- página por programa
+// Cada página/pasta pode ter uma lista de programas: quando um deles fica em foco, o deck pula pra ela,
+// e volta pra onde estava quando você sai do programa.
+const autoSwitch = { active: null, back: 0, lastApp: '' };
+const appNames = str => String(str || '').toLowerCase().split(/[,;]/).map(x => x.trim().replace(/\.exe$/, '')).filter(Boolean);
+setInterval(async () => {
+  if (!serial.ready || serial.flashing || process.platform !== 'win32') return;
+  const { order } = deckOrder();
+  const watched = order.map(ci => appNames(cfg.pages[ci].apps));
+  if (!watched.some(l => l.length)) return;
+  const fg = (await foregroundApp()).toLowerCase();
+  if (!fg || fg === autoSwitch.lastApp) return;
+  autoSwitch.lastApp = fg;
+  if (fg === 'deckfriend' || fg === 'electron') return; // mexendo no próprio app: não muda nada
+  const di = watched.findIndex(l => l.includes(fg));
+  if (di >= 0) {
+    if (di === serial.deckPage) return;
+    if (autoSwitch.active == null) autoSwitch.back = serial.deckPage;
+    autoSwitch.active = di;
+    queueLine('G,' + di);
+  } else if (autoSwitch.active != null) {
+    if (serial.deckPage === autoSwitch.active) queueLine('G,' + autoSwitch.back);
+    autoSwitch.active = null;
+  }
+}, 800);
 
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('cfg:get', () => cfg);
@@ -492,6 +630,8 @@ ipcMain.handle('cfg:set', (e, c) => {
   if (serial.ready) sendConfig();
   return true;
 });
+ipcMain.handle('apps:foreground', () => foregroundApp());
+ipcMain.handle('apps:open', () => openApps());
 ipcMain.handle('ports:list', async () => (await SerialPort.list()).map(p => ({ path: p.path, name: p.friendlyName || p.manufacturer || '', vid: p.vendorId })));
 ipcMain.handle('serial:reconnect', async () => { disconnect(); await new Promise(r => setTimeout(r, 500)); connect(); });
 ipcMain.handle('serial:status', () => ({ connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing }));

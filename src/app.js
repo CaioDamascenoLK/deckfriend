@@ -4,7 +4,7 @@
   const deck = window.deck;
   const $ = s => document.querySelector(s);
   const PER_PAGE = 6;
-  const MAX_PAGES = 4;
+  const MAX_PAGES = 8; // páginas + pastas
 
   let cfg = await deck.getCfg();
   let page = 0;
@@ -12,6 +12,18 @@
   let lit = new Map(await deck.litGet());
   let connected = false;
   const isWin = (await deck.platform()) === 'win32';
+
+  const isFolder = p => !!p && p.kind === 'pasta';
+  function deckOrder() {
+    const nav = [], fol = [];
+    cfg.pages.forEach((p, i) => (isFolder(p) ? fol : nav).push(i));
+    return { order: nav.concat(fol), nav: nav.length };
+  }
+  const deckGi = (ci, s) => deckOrder().order.indexOf(ci) * PER_PAGE + s;
+  const normalPages = () => cfg.pages.map((p, i) => [i, p]).filter(([, p]) => !isFolder(p));
+  const folders = () => cfg.pages.map((p, i) => [i, p]).filter(([, p]) => isFolder(p));
+  const pageName = ci => isFolder(cfg.pages[ci]) ? (cfg.pages[ci].name || 'Pasta') : 'Página ' + (normalPages().findIndex(([i]) => i === ci) + 1);
+  const blankButtons = () => Array.from({ length: PER_PAGE }, () => ({ label: '', color: '#19c3b1', icon: 0, action: { type: 'nada' }, toggle: false }));
 
   const save = (() => { let t; return () => { clearTimeout(t); t = setTimeout(async () => { await buildImages(); deck.setCfg(cfg); }, 350); }; })();
   const cur = () => cfg.pages[page].buttons[sel];
@@ -208,39 +220,92 @@
   function renderPages() {
     const box = $('#pages');
     box.innerHTML = '';
-    cfg.pages.forEach((p, i) => {
+    const tab = (ci, text) => {
       const b = document.createElement('button');
-      b.textContent = 'Página ' + (i + 1);
-      if (i === page) b.className = 'on';
-      b.onclick = () => { page = i; sel = 0; renderAll(); };
+      b.textContent = text;
+      if (ci === page) b.className = 'on';
+      b.onclick = () => { page = ci; sel = 0; renderAll(); };
       box.append(b);
-    });
+    };
+    normalPages().forEach(([ci]) => tab(ci, pageName(ci)));
+    folders().forEach(([ci, p]) => tab(ci, '📁 ' + (p.name || 'Pasta')));
     if (cfg.pages.length < MAX_PAGES) {
-      const add = document.createElement('button');
-      add.className = 'add';
-      add.textContent = '+ página';
-      add.onclick = () => {
-        cfg.pages.push({ buttons: Array.from({ length: PER_PAGE }, () => ({ label: '', color: '#19c3b1', icon: 0, action: { type: 'nada' }, toggle: false })) });
-        page = cfg.pages.length - 1;
-        sel = 0;
-        save();
-        renderAll();
-      };
-      box.append(add);
+      for (const [kind, text] of [['pagina', '+ página'], ['pasta', '+ pasta']]) {
+        const add = document.createElement('button');
+        add.className = 'add';
+        add.textContent = text;
+        add.onclick = () => {
+          const np = { buttons: blankButtons() };
+          if (kind === 'pasta') { np.kind = 'pasta'; np.name = 'Pasta ' + (folders().length + 1); }
+          cfg.pages.push(np);
+          page = cfg.pages.length - 1;
+          sel = 0;
+          save();
+          renderAll();
+        };
+        box.append(add);
+      }
     }
-    if (cfg.pages.length > 1) {
+    if (cfg.pages.length > 1 && !(normalPages().length === 1 && !isFolder(cfg.pages[page]))) {
       const del = document.createElement('button');
       del.className = 'del';
-      del.textContent = 'apagar página';
+      del.textContent = isFolder(cfg.pages[page]) ? 'apagar pasta' : 'apagar página';
       del.onclick = () => {
-        if (!confirm(`Apagar a página ${page + 1} e os botões dela?`)) return;
-        cfg.pages.splice(page, 1);
-        page = Math.max(0, page - 1);
+        if (!confirm(`Apagar "${pageName(page)}" e os botões dela?`)) return;
+        removePage(page);
+        page = deckOrder().order[0];
+        sel = 0;
         save();
         renderAll();
       };
       box.append(del);
     }
+  }
+
+  // apaga uma página e conserta os botões que apontavam pra páginas depois dela
+  function removePage(ci) {
+    cfg.pages.splice(ci, 1);
+    const fix = a => {
+      if (!a) return;
+      if (a.type === 'pagina' && a.page) { if (a.page - 1 === ci) a.page = 1; else if (a.page - 1 > ci) a.page--; }
+      if (a.type === 'pasta' && a.folder != null) { if (a.folder === ci) a.type = 'nada'; else if (a.folder > ci) a.folder--; }
+      if (a.type === 'macro') (a.steps || []).forEach(fix);
+    };
+    cfg.pages.forEach(p => p.buttons.forEach(b => fix(b.action)));
+  }
+
+  // configurações da página: nome da pasta e "abrir sozinha com o programa"
+  function renderPageCard() {
+    const box = $('#pageCard');
+    if (!box) return;
+    const p = cfg.pages[page];
+    box.innerHTML = `<div class="card-title">${esc(pageName(page))}</div>`;
+    if (isFolder(p)) {
+      box.append(field('Nome da pasta', input(p.name, v => { p.name = v; save(); renderPages(); }, { maxLength: 20 }),
+        'Abra a pasta com um botão "Abrir pasta". No deck, a seta da esquerda volta.'));
+    }
+    const apps = input(p.apps, v => { p.apps = v; save(); }, { placeholder: 'obs64, Discord, Code', spellcheck: false });
+    const now = document.createElement('button');
+    now.className = 'btn';
+    now.textContent = 'Pegar o programa em foco';
+    now.onclick = async () => {
+      if (!isWin) return toast('Só funciona no Windows por enquanto', 'err');
+      for (let k = 3; k > 0; k--) { now.textContent = `Clique no programa… ${k}`; await new Promise(r => setTimeout(r, 1000)); }
+      const name = await deck.foregroundApp();
+      now.textContent = 'Pegar o programa em foco';
+      if (!name || /^(deckfriend|electron)$/i.test(name)) return toast('Não deu tempo de trocar de programa. Tente de novo.', 'err');
+      const list = String(p.apps || '').split(',').map(x => x.trim()).filter(Boolean);
+      if (!list.some(x => x.toLowerCase() === name.toLowerCase())) list.push(name);
+      p.apps = list.join(', ');
+      apps.value = p.apps;
+      save();
+      toast(`"${name}" adicionado`);
+    };
+    const r = document.createElement('div');
+    r.className = 'row';
+    r.append(apps, now);
+    box.append(field('Abrir sozinha quando eu estiver usando', r,
+      'Nome do programa, como aparece no Gerenciador de Tarefas (sem .exe). Quando você sai dele, o deck volta pra onde estava.'));
   }
 
   function barText() {
@@ -255,14 +320,19 @@
     dev.className = 'device ' + (rot & 1 ? 'land' : 'port');
     $('#barMsg').textContent = barText();
     $('#onlineDot').className = 'online' + (connected ? ' on' : '');
-    const multi = cfg.pages.length > 1;
-    $('#prevPage').className = 'arrow' + (!multi ? ' hide' : page === 0 ? ' off' : '');
-    $('#nextPage').className = 'arrow' + (!multi ? ' hide' : page === cfg.pages.length - 1 ? ' off' : '');
-    $('#dots').innerHTML = multi ? cfg.pages.map((_, i) => `<i class="${i === page ? 'on' : ''}"></i>`).join('') : '';
+    const navs = normalPages().map(([i]) => i);
+    const inFolder = isFolder(cfg.pages[page]);
+    const pos = navs.indexOf(page);
+    const multi = navs.length > 1;
+    $('#prevPage').className = 'arrow' + (inFolder ? '' : !multi ? ' hide' : pos === 0 ? ' off' : '');
+    $('#prevPage').textContent = inFolder ? '◀ voltar' : '◀';
+    $('#nextPage').className = 'arrow' + (inFolder || !multi ? ' hide' : pos === navs.length - 1 ? ' off' : '');
+    $('#dots').innerHTML = !inFolder && multi ? navs.map(i => `<i class="${i === page ? 'on' : ''}"></i>`).join('') : '';
+    dev.style.filter = (cfg.brightness || 100) < 100 ? `brightness(${cfg.brightness}%)` : '';
     const grid = $('#grid');
     grid.innerHTML = '';
     cfg.pages[page].buttons.forEach((b, s) => {
-      const gi = page * PER_PAGE + s;
+      const gi = deckGi(page, s);
       const cell = document.createElement('div');
       const used = b.label || b.icon || b.imgSrc;
       cell.className = 'cell' + (used ? '' : ' empty') + (s === sel ? ' sel' : '') + (lit.get(gi) ? ' lit' : '');
@@ -297,15 +367,39 @@
       grid.append(cell);
     });
   }
-  $('#prevPage').onclick = () => { if (page > 0) { page--; sel = 0; renderAll(); } };
-  $('#nextPage').onclick = () => { if (page < cfg.pages.length - 1) { page++; sel = 0; renderAll(); } };
+  $('#prevPage').onclick = () => {
+    const navs = normalPages().map(([i]) => i);
+    const pos = navs.indexOf(page);
+    if (isFolder(cfg.pages[page])) page = navs[0];
+    else if (pos > 0) page = navs[pos - 1];
+    else return;
+    sel = 0;
+    renderAll();
+  };
+  $('#nextPage').onclick = () => {
+    const navs = normalPages().map(([i]) => i);
+    const pos = navs.indexOf(page);
+    if (pos >= 0 && pos < navs.length - 1) { page = navs[pos + 1]; sel = 0; renderAll(); }
+  };
 
   // ---------------------------------------------------------- editor do botão
   const SWATCHES = ['#19c3b1', '#1db954', '#5865f2', '#9146ff', '#007acc', '#ff0000', '#c81421', '#f58d00', '#ffd400', '#ff4fa3', '#ffffff', '#3a4650', '#1a1a1a'];
   const ACTIONS = [
     ['nada', 'Nada'], ['midia', 'Mídia e volume'], ['atalho', 'Atalho de teclado'], ['texto', 'Digitar um texto'],
-    ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'], ['pagina', 'Ir para página']
+    ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'],
+    ['pagina', 'Ir para página'], ['pasta', 'Abrir pasta'], ['macro', 'Macro (várias ações em sequência)'], ['tela', 'Apagar / acender a tela']
   ];
+  const STEP_TYPES = ACTIONS.filter(([v]) => !['nada', 'macro'].includes(v)).concat([['esperar', 'Esperar um tempo']]);
+  function newAction(v) {
+    const a = { type: v };
+    if (v === 'midia') a.key = 'playpause';
+    if (v === 'obs') a.op = 'gravar';
+    if (v === 'pagina') a.page = (normalPages()[0] || [0])[0] + 1;
+    if (v === 'pasta' && folders().length) a.folder = folders()[0][0];
+    if (v === 'macro') a.steps = [];
+    if (v === 'esperar') a.ms = 1000;
+    return a;
+  }
   const MEDIA = [['playpause', 'Play / Pause'], ['next', 'Próxima faixa'], ['prev', 'Faixa anterior'], ['stop', 'Parar'], ['volup', 'Volume +'], ['voldown', 'Volume -'], ['mute', 'Mudo']];
   const OBS_OPS = [['gravar', 'Gravar (liga/desliga)'], ['live', 'Transmitir (liga/desliga)'], ['cena', 'Trocar de cena'], ['mutar', 'Mutar fonte de áudio'], ['replay', 'Salvar replay']];
 
@@ -333,11 +427,121 @@
     return s;
   }
 
+  // campos de cada tipo de ação (usado no botão e em cada passo de macro)
+  function actionFields(ed, a, changed, b, inStep = false) {
+    const winOnly = ['midia', 'atalho', 'texto'].includes(a.type) && !isWin;
+    if (winOnly) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Essa ação por enquanto só funciona no Windows.' }));
+
+    if (a.type === 'midia') ed.append(field('Tecla', select(MEDIA, a.key, v => { a.key = v; save(); })));
+    if (a.type === 'atalho') {
+      const inp = input(a.keys, v => { a.keys = v; save(); }, { placeholder: 'ctrl+shift+m', spellcheck: false });
+      const rec = document.createElement('button');
+      rec.className = 'btn';
+      rec.textContent = 'Gravar';
+      rec.onclick = e => {
+        e.preventDefault();
+        rec.textContent = 'Aperte o atalho…';
+        rec.classList.add('recording');
+        const onKey = ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) return;
+          const parts = [];
+          if (ev.ctrlKey) parts.push('ctrl');
+          if (ev.shiftKey) parts.push('shift');
+          if (ev.altKey) parts.push('alt');
+          if (ev.metaKey) parts.push('win');
+          let k = ev.key.toLowerCase();
+          const map = { arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', ' ': 'space', escape: 'esc' };
+          if (map[k]) k = map[k];
+          else if (/^Key[A-Z]$/.test(ev.code)) k = ev.code.slice(3).toLowerCase();
+          else if (/^Digit\d$/.test(ev.code)) k = ev.code.slice(5);
+          parts.push(k);
+          a.keys = parts.join('+');
+          inp.value = a.keys;
+          save();
+          window.removeEventListener('keydown', onKey, true);
+          rec.textContent = 'Gravar';
+          rec.classList.remove('recording');
+        };
+        window.addEventListener('keydown', onKey, true);
+      };
+      const r = document.createElement('div');
+      r.className = 'row';
+      r.append(inp, rec);
+      ed.append(field('Atalho', r, 'Clique em Gravar e aperte a combinação. Ou escreva: ctrl, shift, alt, win, f1..f24, enter, esc, tab, space, up/down/left/right, letras e números.'));
+    }
+    if (a.type === 'texto') ed.append(field('Texto que vai ser digitado', input(a.text, v => { a.text = v; save(); }, { tag: 'textarea', rows: 4 }), 'Quebra de linha vira Enter.'));
+    if (a.type === 'site') ed.append(field('Link', input(a.url, v => { a.url = v; save(); }, { placeholder: 'https://…', spellcheck: false })));
+    if (a.type === 'comando') ed.append(field('Comando', input(a.cmd, v => { a.cmd = v; save(); }, { placeholder: 'code C:\\projetos\\rune', spellcheck: false }), 'Roda no terminal, escondido. Ex: "code", "start spotify:", "shutdown /s /t 60".'));
+    if (a.type === 'abrir') {
+      const p = input(a.path, v => { a.path = v; save(); }, { placeholder: 'C:\\Program Files\\…\\programa.exe', spellcheck: false });
+      const pick = document.createElement('button');
+      pick.className = 'btn';
+      pick.textContent = 'Procurar';
+      pick.onclick = async e => { e.preventDefault(); const f = await deck.pickFile(); if (f) { a.path = f; p.value = f; if (b && !b.label) { b.label = ascii(f.split(/[\\/]/).pop().replace(/\.[^.]+$/, '')).slice(0, 11); } changed(); } };
+      const r = document.createElement('div');
+      r.className = 'row';
+      r.append(p, pick);
+      ed.append(field('Programa, atalho (.lnk) ou arquivo', r));
+      ed.append(field('Argumentos (opcional)', input(a.args, v => { a.args = v; save(); }, { spellcheck: false })));
+    }
+    if (a.type === 'obs') {
+      ed.append(field('O que fazer no OBS', select(OBS_OPS, a.op, v => { a.op = v; changed(); })));
+      if (a.op === 'cena') ed.append(field('Nome da cena (igual ao OBS)', obsNameInput(a, 'scene', 'scenes')));
+      if (a.op === 'mutar') ed.append(field('Nome da fonte de áudio (igual ao OBS)', obsNameInput(a, 'input', 'inputs')));
+      if (!cfg.obs.enabled) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Ative a conexão com o OBS na aba Configurações.' }));
+      else ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Botões do OBS acendem sozinhos quando está gravando, ao vivo, na cena certa ou mutado.' }));
+    }
+    if (a.type === 'pagina') ed.append(field('Página', select(normalPages().map(([i]) => [String(i + 1), pageName(i)]), String(a.page || 1), v => { a.page = Number(v); save(); })));
+    if (a.type === 'pasta') {
+      if (!folders().length) {
+        const mk = document.createElement('button');
+        mk.className = 'btn';
+        mk.textContent = 'Criar uma pasta';
+        mk.onclick = e => { e.preventDefault(); cfg.pages.push({ kind: 'pasta', name: 'Pasta 1', buttons: blankButtons() }); a.folder = cfg.pages.length - 1; changed(); renderPages(); };
+        ed.append(field('Pasta', mk, 'Ainda não tem pasta. Crie uma e depois coloque botões nela.'));
+      } else {
+        if (a.folder == null || !isFolder(cfg.pages[a.folder])) a.folder = folders()[0][0];
+        ed.append(field('Pasta', select(folders().map(([i, p]) => [String(i), p.name || 'Pasta']), String(a.folder), v => { a.folder = Number(v); save(); })));
+      }
+    }
+    if (a.type === 'tela') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Apaga a tela do deck na hora. Toque em qualquer lugar pra acender de novo.' }));
+    if (a.type === 'esperar') ed.append(field('Esperar (milissegundos)', input(a.ms, v => { a.ms = Math.max(0, Number(v) || 0); save(); }, { type: 'number', min: 0, step: 100 }), '1000 = 1 segundo'));
+    if (a.type === 'macro' && !inStep) {
+      a.steps = a.steps || [];
+      const box = document.createElement('div');
+      box.className = 'steps';
+      a.steps.forEach((st, k) => {
+        const card = document.createElement('div');
+        card.className = 'step';
+        const head = document.createElement('div');
+        head.className = 'row';
+        const mk = (t, title, fn) => { const x = document.createElement('button'); x.className = 'btn sm'; x.textContent = t; x.title = title; x.onclick = e => { e.preventDefault(); fn(); changed(); }; return x; };
+        head.append(Object.assign(document.createElement('b'), { textContent: (k + 1) + '.' }),
+          select(STEP_TYPES, st.type, v => { a.steps[k] = newAction(v); changed(); }),
+          mk('↑', 'Subir', () => { if (k > 0) [a.steps[k - 1], a.steps[k]] = [a.steps[k], a.steps[k - 1]]; }),
+          mk('↓', 'Descer', () => { if (k < a.steps.length - 1) [a.steps[k + 1], a.steps[k]] = [a.steps[k], a.steps[k + 1]]; }),
+          mk('×', 'Tirar', () => a.steps.splice(k, 1)));
+        card.append(head);
+        actionFields(card, st, changed, null, true);
+        box.append(card);
+      });
+      const add = document.createElement('button');
+      add.className = 'btn';
+      add.textContent = '+ Adicionar passo';
+      add.onclick = e => { e.preventDefault(); a.steps.push(newAction(a.steps.length ? 'esperar' : 'atalho')); changed(); };
+      box.append(add);
+      ed.append(field('Passos (rodam em ordem)', box, 'Ex: abrir o OBS → esperar 3000 ms → OBS: trocar de cena → atalho ctrl+shift+m.'));
+    }
+
+  }
+
   function renderEditor() {
     const ed = $('#editor');
     const b = cur();
-    const gi = page * PER_PAGE + sel;
-    ed.innerHTML = `<div class="card-title">Botão ${sel + 1} da página ${page + 1}</div>`;
+    const gi = deckGi(page, sel);
+    ed.innerHTML = `<div class="card-title">Botão ${sel + 1} · ${esc(pageName(page))}</div>`;
     const changed = (redraw = true) => { save(); renderDevice(); if (redraw) renderEditor(); };
 
     ed.append(field('Nome (aparece na tela)', input(b.label, v => { b.label = v; changed(false); }, { maxLength: 11, placeholder: 'Ex: Play' }),
@@ -439,75 +643,10 @@
     ed.append(field('Ou uma imagem / GIF seu', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar o arquivo direto em cima do botão.'));
 
     const a = b.action = b.action || { type: 'nada' };
-    ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = { type: v }; if (v === 'midia') b.action.key = 'playpause'; if (v === 'obs') b.action.op = 'gravar'; if (v === 'pagina') b.action.page = 1; changed(); })));
+    ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = newAction(v); changed(); })));
+    actionFields(ed, a, changed, b);
 
-    const winOnly = ['midia', 'atalho', 'texto'].includes(a.type) && !isWin;
-    if (winOnly) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Essa ação por enquanto só funciona no Windows.' }));
-
-    if (a.type === 'midia') ed.append(field('Tecla', select(MEDIA, a.key, v => { a.key = v; save(); })));
-    if (a.type === 'atalho') {
-      const inp = input(a.keys, v => { a.keys = v; save(); }, { placeholder: 'ctrl+shift+m', spellcheck: false });
-      const rec = document.createElement('button');
-      rec.className = 'btn';
-      rec.textContent = 'Gravar';
-      rec.onclick = e => {
-        e.preventDefault();
-        rec.textContent = 'Aperte o atalho…';
-        rec.classList.add('recording');
-        const onKey = ev => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) return;
-          const parts = [];
-          if (ev.ctrlKey) parts.push('ctrl');
-          if (ev.shiftKey) parts.push('shift');
-          if (ev.altKey) parts.push('alt');
-          if (ev.metaKey) parts.push('win');
-          let k = ev.key.toLowerCase();
-          const map = { arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', ' ': 'space', escape: 'esc' };
-          if (map[k]) k = map[k];
-          else if (/^Key[A-Z]$/.test(ev.code)) k = ev.code.slice(3).toLowerCase();
-          else if (/^Digit\d$/.test(ev.code)) k = ev.code.slice(5);
-          parts.push(k);
-          a.keys = parts.join('+');
-          inp.value = a.keys;
-          save();
-          window.removeEventListener('keydown', onKey, true);
-          rec.textContent = 'Gravar';
-          rec.classList.remove('recording');
-        };
-        window.addEventListener('keydown', onKey, true);
-      };
-      const r = document.createElement('div');
-      r.className = 'row';
-      r.append(inp, rec);
-      ed.append(field('Atalho', r, 'Clique em Gravar e aperte a combinação. Ou escreva: ctrl, shift, alt, win, f1..f24, enter, esc, tab, space, up/down/left/right, letras e números.'));
-    }
-    if (a.type === 'texto') ed.append(field('Texto que vai ser digitado', input(a.text, v => { a.text = v; save(); }, { tag: 'textarea', rows: 4 }), 'Quebra de linha vira Enter.'));
-    if (a.type === 'site') ed.append(field('Link', input(a.url, v => { a.url = v; save(); }, { placeholder: 'https://…', spellcheck: false })));
-    if (a.type === 'comando') ed.append(field('Comando', input(a.cmd, v => { a.cmd = v; save(); }, { placeholder: 'code C:\\projetos\\rune', spellcheck: false }), 'Roda no terminal, escondido. Ex: "code", "start spotify:", "shutdown /s /t 60".'));
-    if (a.type === 'abrir') {
-      const p = input(a.path, v => { a.path = v; save(); }, { placeholder: 'C:\\Program Files\\…\\programa.exe', spellcheck: false });
-      const pick = document.createElement('button');
-      pick.className = 'btn';
-      pick.textContent = 'Procurar';
-      pick.onclick = async e => { e.preventDefault(); const f = await deck.pickFile(); if (f) { a.path = f; p.value = f; if (!b.label) { b.label = ascii(f.split(/[\\/]/).pop().replace(/\.[^.]+$/, '')).slice(0, 11); } changed(); } };
-      const r = document.createElement('div');
-      r.className = 'row';
-      r.append(p, pick);
-      ed.append(field('Programa, atalho (.lnk) ou arquivo', r));
-      ed.append(field('Argumentos (opcional)', input(a.args, v => { a.args = v; save(); }, { spellcheck: false })));
-    }
-    if (a.type === 'obs') {
-      ed.append(field('O que fazer no OBS', select(OBS_OPS, a.op, v => { a.op = v; changed(); })));
-      if (a.op === 'cena') ed.append(field('Nome da cena (igual ao OBS)', obsNameInput(a, 'scene', 'scenes')));
-      if (a.op === 'mutar') ed.append(field('Nome da fonte de áudio (igual ao OBS)', obsNameInput(a, 'input', 'inputs')));
-      if (!cfg.obs.enabled) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Ative a conexão com o OBS na aba Configurações.' }));
-      else ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Botões do OBS acendem sozinhos quando está gravando, ao vivo, na cena certa ou mutado.' }));
-    }
-    if (a.type === 'pagina') ed.append(field('Página', select(cfg.pages.map((_, i) => [String(i + 1), 'Página ' + (i + 1)]), String(a.page || 1), v => { a.page = Number(v); save(); })));
-
-    if (!['obs', 'nada', 'pagina'].includes(a.type)) {
+    if (!['obs', 'nada', 'pagina', 'pasta', 'macro', 'tela'].includes(a.type)) {
       const rl = document.createElement('label');
       rl.className = 'check';
       const rc = document.createElement('input');
@@ -517,7 +656,7 @@
       rl.append(rc, ' Segurar repete (bom pra volume: segura e vai baixando)');
       ed.append(rl);
     }
-    if (a.type !== 'obs' && a.type !== 'nada' && !b.repeat) {
+    if (!['obs', 'nada', 'pagina', 'pasta', 'tela'].includes(a.type) && !b.repeat) {
       const lbl = document.createElement('label');
       lbl.className = 'check';
       const cb = document.createElement('input');
@@ -537,7 +676,7 @@
     const clear = document.createElement('button');
     clear.className = 'btn danger';
     clear.textContent = 'Limpar botão';
-    clear.onclick = () => { cfg.pages[page].buttons[sel] = { label: '', color: '#19c3b1', icon: 0, action: { type: 'nada' }, toggle: false }; changed(); };
+    clear.onclick = () => { cfg.pages[page].buttons[sel] = blankButtons()[0]; changed(); };
     row.append(test, clear);
     ed.append(row);
   }
@@ -562,6 +701,9 @@
     $('#obsUrl').value = cfg.obs.url;
     $('#obsPass').value = cfg.obs.password;
     $('#startHidden').checked = !!cfg.startHidden;
+    $('#brightness').value = cfg.brightness || 100;
+    $('#brightVal').textContent = (cfg.brightness || 100) + '%';
+    $('#sleepMin').value = String(cfg.sleepMin || 0);
   }
   $('#rotation').onchange = e => { cfg.rotation = Number(e.target.value); save(); renderDevice(); };
   $('#barMode').onchange = e => { cfg.barMode = e.target.value; save(); renderSettings(); renderDevice(); };
@@ -570,6 +712,9 @@
   $('#obsUrl').onchange = e => { cfg.obs.url = e.target.value.trim(); save(); obsConnect(); };
   $('#obsPass').onchange = e => { cfg.obs.password = e.target.value; save(); obsConnect(); };
   $('#startHidden').onchange = e => { cfg.startHidden = e.target.checked; save(); };
+  $('#brightness').oninput = e => { cfg.brightness = Number(e.target.value); $('#brightVal').textContent = e.target.value + '%'; renderDevice(); };
+  $('#brightness').onchange = () => save();
+  $('#sleepMin').onchange = e => { cfg.sleepMin = Number(e.target.value); save(); };
   $('#login').checked = await deck.loginGet();
   $('#login').onchange = e => deck.loginSet(e.target.checked);
   $('#fwSave').onclick = async () => { if (await deck.saveFirmware()) toast('Firmware salvo!'); };
@@ -655,7 +800,7 @@
   deck.onStatus(setStatus);
   setStatus(await deck.serialStatus());
   deck.onLit(entries => { lit = new Map(entries); renderDevice(); });
-  deck.onDeckPage(p => { if (p < cfg.pages.length) { page = p; sel = 0; renderAll(); } });
+  deck.onDeckPage(ci => { if (ci < cfg.pages.length) { page = ci; sel = 0; renderAll(); } });
   deck.onRotation(r => { cfg.rotation = r; renderSettings(); renderDevice(); save(); }); // tamanho dos botões muda: refaz as imagens
   deck.onLog(({ text, kind, t }) => {
     const box = $('#log');
@@ -763,7 +908,7 @@
   });
 
   // ---------------------------------------------------------- início
-  function renderAll() { renderPages(); renderDevice(); renderEditor(); }
+  function renderAll() { renderPages(); renderDevice(); renderEditor(); renderPageCard(); }
   if (cfg.pages.some(p => p.buttons.some(b => b.img || (b.imgSrc && !b.imgFrames)))) { await buildImages(); deck.setCfg(cfg); }
   renderSettings();
   renderPorts();

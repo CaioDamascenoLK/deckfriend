@@ -132,3 +132,10 @@ main { flex: 1; display: flex; min-height: 0; }
 .seg button { flex: 1; height: 30px; background: none; border: 0; color: var(--muted); }
 .seg button.on { background: var(--accent-bg); color: var(--accent); }
 .imgbox input[type=range] { flex: 1; accent-color: var(--accent); padding: 0; border: 0; background: none; }
+
+.page-card { width: 100%; max-width: 560px; }
+.steps { display: flex; flex-direction: column; gap: 8px; }
+.step { border: 1px solid var(--line2); border-radius: 8px; padding: 8px; background: #11161a; }
+.step > .row { margin-bottom: 6px; }
+.step .field { margin-bottom: 6px; }
+#brightness { accent-color: var(--accent); padding: 0; border: 0; background: none; width: 100%; }

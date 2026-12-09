@@ -34,6 +34,7 @@
       </div>
     </div>
     <p class="hint">Clique num botão pra editar. Duplo clique testa. Arraste pra trocar de lugar.</p>
+    <div class="card page-card" id="pageCard"></div>
     <div class="card log-card">
       <div class="card-title">Atividade</div>
       <div id="log"></div>
@@ -62,6 +63,16 @@
           </select>
         </label>
         <p class="muted small">Dica: na própria tela, segure o meio da barra de cima por 1,5 s pra girar 180°.</p>
+        <div class="field"><span>Brilho <b id="brightVal">100%</b></span>
+          <input type="range" id="brightness" min="20" max="100" step="5">
+          <span class="muted small">A luz de fundo desses shields não é controlável pelo Arduino, então o deck desenha tudo mais escuro.</span>
+        </div>
+        <label class="field"><span>Apagar a tela depois de</span>
+          <select id="sleepMin">
+            <option value="0">Nunca</option><option value="1">1 minuto sem tocar</option><option value="2">2 minutos</option>
+            <option value="5">5 minutos</option><option value="10">10 minutos</option><option value="30">30 minutos</option><option value="60">1 hora</option>
+          </select>
+        </label>
         <label class="field"><span>Barra de cima mostra</span>
           <select id="barMode">
             <option value="relogio">Relógio</option>
