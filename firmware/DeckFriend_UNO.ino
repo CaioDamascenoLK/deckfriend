@@ -17,7 +17,7 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 7
+#define FW_VERSION 8
 #define BAUD 500000  // 4x mais rápido que 115200 (o UNO aguenta: divisão exata em 16 MHz)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
@@ -111,6 +111,14 @@ uint16_t lbStart = 0;
 uint16_t lbCount = 0;
 bool binShow = false;
 unsigned long binLast = 0;
+uint8_t binGi = 0;
+
+// Redesenhos grandes (trocar página, girar, apagar/acender) travam o UNO por alguns ms.
+// Se uma imagem estiver chegando nessa hora, a caixa da serial transborda. Então eles
+// esperam a imagem terminar: rodam logo antes do "A" final (o PC não manda nada até receber esse A).
+int8_t pendPage = -1;
+int8_t pendRot = -1;
+uint8_t pendSleep = 0;  // 1 = apagar, 2 = acender
 #define ICON_IMG 255
 
 struct Def { uint16_t c; uint8_t ic; char t[LABEL_LEN]; };
@@ -476,6 +484,7 @@ void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len, uint8_t mode) {
   binPx = 0;
   tripN = 0;
   chunkN = 0;
+  binGi = gi;
   binShow = !sleeping && (gi < MAX_BTN) && (gi / PER_PAGE == page) && w && h;
   if (binShow) {
     uint16_t c;
@@ -504,7 +513,7 @@ void imageRun() {
     uint8_t row = binPx / binW;
     uint8_t n = min((uint8_t)(binW - col), count);
     pullSerial();  // esvazia a caixa da serial antes de desenhar (não deixa transbordar)
-    if (binShow && row < binH) tft.drawFastHLine(binX + col, binY + row, n, px(color));
+    if (binShow && row < binH && binGi / PER_PAGE == page && !sleeping) tft.drawFastHLine(binX + col, binY + row, n, px(color));
     binPx += n;
     count -= n;
   }
@@ -565,6 +574,7 @@ bool slotUsed(uint8_t s) {
 
 void goPage(uint8_t p) {
   if (p >= pages || p == page) return;
+  if (binLeft) { pendPage = p; return; }
   if (p >= nav && page < nav) parentPage = page;  // entrou numa pasta: lembra de onde veio
   page = p;
   drawPage();
@@ -573,6 +583,7 @@ void goPage(uint8_t p) {
 }
 
 void setRot(uint8_t r) {
+  if (binLeft) { pendRot = r & 3; return; }
   rot = r & 3;
   EEPROM.update(EE_ROT, rot);
   tft.setRotation(rot);
@@ -584,6 +595,7 @@ void setRot(uint8_t r) {
 
 void goSleep() {
   if (sleeping) return;
+  if (binLeft) { pendSleep = 1; return; }
   sleeping = true;
   tft.fillScreen(C_BG);
   Serial.println(F("Z,1"));  // avisa o PC (para os GIFs)
@@ -591,9 +603,17 @@ void goSleep() {
 
 void wake() {
   if (!sleeping) return;
+  if (binLeft) { pendSleep = 2; return; }
   sleeping = false;
   lastActivity = millis();
   drawPage();  // pede as imagens de novo (W)
+}
+
+void runDeferred() {
+  if (pendRot >= 0) { uint8_t r = pendRot; pendRot = -1; setRot(r); }
+  if (pendSleep == 1) { pendSleep = 0; goSleep(); }
+  else if (pendSleep == 2) { pendSleep = 0; wake(); }
+  if (pendPage >= 0) { uint8_t p = pendPage; pendPage = -1; goPage(p); }
 }
 
 void sendPress(uint8_t s) {
@@ -804,7 +824,7 @@ void handleSerial() {
       if (tripN == 3) { imageRun(); tripN = 0; }
       binLeft--;
       chunkN++;
-      if (!binLeft) Serial.println('A');               // terminou a imagem
+      if (!binLeft) { runDeferred(); Serial.println('A'); }  // terminou a imagem (redesenhos pendentes antes do A)
       else if (chunkN == CHUNK) { chunkN = 0; Serial.println('a'); }  // pode mandar mais
       continue;
     }
@@ -846,10 +866,11 @@ void loop() {
     tripN = 0;
     lbCount = 0;
     lineLen = 0;
+    runDeferred();
   }
   handleTouch();
   if (!sleeping && sleepMin && millis() - lastActivity > sleepMin * 60000UL) goSleep();
-  if (online && millis() - lastKeep > 5000) {
+  if (online && !binLeft && millis() - lastKeep > 5000) {
     online = false;
     msg[0] = 0;
     drawBar();
