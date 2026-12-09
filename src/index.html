@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>DeckFriend</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="icon32.png" alt=""> Deck<b>Friend</b></div>
+  <div id="status" class="status"><i></i><span>Procurando o UNO…</span></div>
+  <div class="spacer"></div>
+  <label class="inline">Porta
+    <select id="port"></select>
+  </label>
+  <button id="reconnect" class="btn">Reconectar</button>
+</header>
+
+<div id="banner" class="banner hidden"><span id="bannerText"></span><button id="bannerBtn" class="btn sm primary"></button></div>
+
+<main>
+  <section class="left">
+    <div class="pages" id="pages"></div>
+    <div class="device-wrap">
+      <div id="device" class="device land">
+        <div class="bar">
+          <span class="arrow" id="prevPage">◀</span>
+          <span class="msg" id="barMsg"></span>
+          <span class="dots" id="dots"></span>
+          <span class="online" id="onlineDot"></span>
+          <span class="arrow" id="nextPage">▶</span>
+        </div>
+        <div class="grid" id="grid"></div>
+      </div>
+    </div>
+    <p class="hint">Clique num botão pra editar. Duplo clique testa. Arraste pra trocar de lugar.</p>
+    <div class="card log-card">
+      <div class="card-title">Atividade</div>
+      <div id="log"></div>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="tabs">
+      <button data-tab="edit" class="on">Botão</button>
+      <button data-tab="settings">Configurações</button>
+    </div>
+
+    <div class="tab on" data-tab="edit">
+      <div class="card" id="editor"></div>
+    </div>
+
+    <div class="tab" data-tab="settings">
+      <div class="card">
+        <div class="card-title">Tela</div>
+        <label class="field"><span>Orientação</span>
+          <select id="rotation">
+            <option value="1">Deitada (3 x 2)</option>
+            <option value="3">Deitada, de cabeça pra baixo (3 x 2)</option>
+            <option value="0">Em pé (2 x 3)</option>
+            <option value="2">Em pé, de cabeça pra baixo (2 x 3)</option>
+          </select>
+        </label>
+        <p class="muted small">Dica: na própria tela, segure o meio da barra de cima por 1,5 s pra girar 180°.</p>
+        <label class="field"><span>Barra de cima mostra</span>
+          <select id="barMode">
+            <option value="relogio">Relógio</option>
+            <option value="texto">Um texto meu</option>
+            <option value="nada">Só "DeckFriend"</option>
+          </select>
+        </label>
+        <label class="field" id="barTextField"><span>Texto (sem acento, até 23 letras)</span><input id="barText" maxlength="23"></label>
+      </div>
+
+      <div class="card">
+        <div class="card-title">OBS Studio <span id="obsStatus" class="tag">desligado</span></div>
+        <p class="muted small">No OBS: Ferramentas &gt; Configurações do servidor WebSocket &gt; ativar. Copie a senha de lá.</p>
+        <label class="check"><input type="checkbox" id="obsEnabled"> Conectar ao OBS</label>
+        <label class="field"><span>Endereço</span><input id="obsUrl" spellcheck="false"></label>
+        <label class="field"><span>Senha</span><input id="obsPass" type="password" spellcheck="false"></label>
+      </div>
+
+      <div class="card">
+        <div class="card-title">App</div>
+        <label class="check"><input type="checkbox" id="login"> Abrir junto com o Windows</label>
+        <label class="check"><input type="checkbox" id="startHidden"> Começar escondido na bandeja</label>
+        <p class="muted small">Fechar a janela não fecha o DeckFriend: ele fica na bandeja (perto do relógio). Pra sair de vez, clique com o direito no ícone.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Firmware do UNO <span id="fwTag" class="tag">?</span></div>
+        <p class="muted small">O app grava o firmware no UNO sozinho: baixa o que precisa na primeira vez (arduino-cli, pacote do UNO e bibliotecas da tela), compila e envia. Não precisa abrir a Arduino IDE.</p>
+        <div class="row">
+          <button class="btn primary" id="fwFlash">Gravar firmware no UNO</button>
+        </div>
+        <pre id="fwLog" class="fwlog hidden"></pre>
+        <details class="small" style="margin-top:10px">
+          <summary class="muted">Prefiro gravar eu mesmo</summary>
+          <div class="row" style="margin-top:8px">
+            <button class="btn sm" id="fwSave">Salvar como .txt</button>
+            <button class="btn sm" id="fwCopy">Copiar código</button>
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Atualizações <span id="appVer" class="tag"></span></div>
+        <p id="updText" class="muted small">O DeckFriend procura versão nova sozinho e baixa em segundo plano.</p>
+        <div class="row">
+          <button class="btn" id="updCheck">Procurar agora</button>
+          <button class="btn primary hidden" id="updInstall">Reiniciar e atualizar</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts"></div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

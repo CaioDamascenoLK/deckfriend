@@ -1,0 +1,662 @@
+'use strict';
+// DeckFriend: interface (editor visual dos botões, configurações e cliente do OBS)
+(async function () {
+  const deck = window.deck;
+  const $ = s => document.querySelector(s);
+  const PER_PAGE = 6;
+  const MAX_PAGES = 4;
+
+  let cfg = await deck.getCfg();
+  let page = 0;
+  let sel = 0;
+  let lit = new Map(await deck.litGet());
+  let connected = false;
+  const isWin = (await deck.platform()) === 'win32';
+
+  const save = (() => { let t; return () => { clearTimeout(t); t = setTimeout(async () => { await buildImages(); deck.setCfg(cfg); }, 350); }; })();
+  const cur = () => cfg.pages[page].buttons[sel];
+  const ascii = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '').replace(/,/g, ' ');
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function toast(msg, type = '') {
+    const t = document.createElement('div');
+    t.className = 'toast ' + type;
+    t.textContent = msg;
+    $('#toasts').append(t);
+    setTimeout(() => t.remove(), 3500);
+  }
+
+  // cor de texto igual à do UNO (cálculo em RGB565)
+  function fgFor(hex) {
+    const n = parseInt((hex || '#19c3b1').slice(1), 16);
+    const r = ((n >> 19) & 31) * 2, g = (n >> 10) & 63, b = ((n >> 3) & 31) * 2;
+    return (r * 299 + g * 587 + b * 114) / 1000 > 38 ? '#000' : '#fff';
+  }
+
+  // ---------------------------------------------------------- imagens próprias
+  // O UNO não guarda imagem (só 2 KB de RAM). O app prepara cada uma já no tamanho certo,
+  // misturada com a cor do botão e comprimida (RLE), e manda pela serial quando a página aparece.
+  const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Não consegui abrir essa imagem')); i.src = src; });
+  function fileToIcon(file) {
+    return new Promise((res, rej) => {
+      if (!/^image\//.test(file.type)) return rej(new Error('Isso não é uma imagem'));
+      const r = new FileReader();
+      r.onload = async () => {
+        try {
+          const img = await loadImg(r.result);
+          const iw = img.width || 128, ih = img.height || 128;
+          const c = document.createElement('canvas');
+          c.width = c.height = 128;
+          const g = c.getContext('2d');
+          const k = Math.min(128 / iw, 128 / ih);
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(img, (128 - iw * k) / 2, (128 - ih * k) / 2, iw * k, ih * k);
+          res(c.toDataURL('image/png'));
+        } catch (e) { rej(e); }
+      };
+      r.onerror = () => rej(new Error('Não consegui ler o arquivo'));
+      r.readAsDataURL(file);
+    });
+  }
+  async function makeIcon(b) {
+    if (!b.img) { delete b.imgRle; delete b.imgKey; delete b.imgSize; return; }
+    const size = b.label ? 40 : 48;
+    const key = [b.img.length, b.img.slice(-48), b.color, size, !!b.imgTint].join('|');
+    if (b.imgKey === key && b.imgRle) return;
+    const img = await loadImg(b.img);
+    let src = img;
+    if (b.imgTint) {
+      const t = document.createElement('canvas');
+      t.width = t.height = 128;
+      const tg = t.getContext('2d');
+      tg.drawImage(img, 0, 0, 128, 128);
+      tg.globalCompositeOperation = 'source-in';
+      tg.fillStyle = fgFor(b.color);
+      tg.fillRect(0, 0, 128, 128);
+      src = t;
+    }
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d');
+    g.fillStyle = b.color;
+    g.fillRect(0, 0, size, size);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, size, size);
+    const d = g.getImageData(0, 0, size, size).data;
+    const out = [];
+    let prev = -1, cnt = 0;
+    for (let i = 0; i < size * size; i++) {
+      const v = ((d[i * 4] >> 3) << 11) | ((d[i * 4 + 1] >> 2) << 5) | (d[i * 4 + 2] >> 3);
+      if (v === prev && cnt < 255) cnt++;
+      else { if (cnt) out.push(cnt, prev >> 8, prev & 255); prev = v; cnt = 1; }
+    }
+    out.push(cnt, prev >> 8, prev & 255);
+    let bin = '';
+    for (const x of out) bin += String.fromCharCode(x);
+    b.imgRle = btoa(bin);
+    b.imgSize = size;
+    b.imgKey = key;
+  }
+  async function buildImages() {
+    for (const b of cfg.pages.flatMap(p => p.buttons)) {
+      try { await makeIcon(b); } catch (e) { b.img = null; delete b.imgRle; toast(e.message, 'err'); }
+    }
+  }
+  async function setImage(b, file) {
+    try {
+      b.img = await fileToIcon(file);
+      b.icon = 0;
+      if (b.imgTint == null) b.imgTint = false;
+      save();
+      renderAll();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  function iconHtml(b, fg, scale = 1.5) {
+    if (b.img) {
+      const px = Math.round((b.label ? 40 : 48) * scale);
+      return b.imgTint
+        ? `<div class="tint" style="width:${px}px;height:${px}px;background:${fg};-webkit-mask-image:url(${b.img});mask-image:url(${b.img})"></div>`
+        : `<img src="${b.img}" style="width:${px}px;height:${px}px" alt="">`;
+    }
+    return b.icon ? window.deckIconSvg(b.icon, 40) : '';
+  }
+
+  // ---------------------------------------------------------- pré-visualização
+  function renderPages() {
+    const box = $('#pages');
+    box.innerHTML = '';
+    cfg.pages.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.textContent = 'Página ' + (i + 1);
+      if (i === page) b.className = 'on';
+      b.onclick = () => { page = i; sel = 0; renderAll(); };
+      box.append(b);
+    });
+    if (cfg.pages.length < MAX_PAGES) {
+      const add = document.createElement('button');
+      add.className = 'add';
+      add.textContent = '+ página';
+      add.onclick = () => {
+        cfg.pages.push({ buttons: Array.from({ length: PER_PAGE }, () => ({ label: '', color: '#19c3b1', icon: 0, action: { type: 'nada' }, toggle: false })) });
+        page = cfg.pages.length - 1;
+        sel = 0;
+        save();
+        renderAll();
+      };
+      box.append(add);
+    }
+    if (cfg.pages.length > 1) {
+      const del = document.createElement('button');
+      del.className = 'del';
+      del.textContent = 'apagar página';
+      del.onclick = () => {
+        if (!confirm(`Apagar a página ${page + 1} e os botões dela?`)) return;
+        cfg.pages.splice(page, 1);
+        page = Math.max(0, page - 1);
+        save();
+        renderAll();
+      };
+      box.append(del);
+    }
+  }
+
+  function barText() {
+    if (cfg.barMode === 'texto') return ascii(cfg.barText).slice(0, 23) || 'DeckFriend';
+    if (cfg.barMode === 'relogio') { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+    return 'DeckFriend';
+  }
+
+  function renderDevice() {
+    const dev = $('#device');
+    const rot = (cfg.rotation | 0) & 3;
+    dev.className = 'device ' + (rot & 1 ? 'land' : 'port');
+    $('#barMsg').textContent = barText();
+    $('#onlineDot').className = 'online' + (connected ? ' on' : '');
+    const multi = cfg.pages.length > 1;
+    $('#prevPage').className = 'arrow' + (!multi ? ' hide' : page === 0 ? ' off' : '');
+    $('#nextPage').className = 'arrow' + (!multi ? ' hide' : page === cfg.pages.length - 1 ? ' off' : '');
+    $('#dots').innerHTML = multi ? cfg.pages.map((_, i) => `<i class="${i === page ? 'on' : ''}"></i>`).join('') : '';
+    const grid = $('#grid');
+    grid.innerHTML = '';
+    cfg.pages[page].buttons.forEach((b, s) => {
+      const gi = page * PER_PAGE + s;
+      const cell = document.createElement('div');
+      const used = b.label || b.icon || b.img;
+      cell.className = 'cell' + (used ? '' : ' empty') + (s === sel ? ' sel' : '') + (lit.get(gi) ? ' lit' : '');
+      cell.draggable = true;
+      if (used) {
+        const fg = fgFor(b.color);
+        cell.style.background = b.color;
+        cell.style.color = fg;
+        cell.style.setProperty('--bg', b.color);
+        const label = ascii(b.label).slice(0, 11);
+        cell.innerHTML = iconHtml(b, fg) + (label ? `<div class="lbl${label.length > 7 ? ' small' : ''}">${esc(label)}</div>` : '');
+      }
+      cell.onclick = () => { sel = s; renderDevice(); renderEditor(); };
+      cell.ondblclick = () => { if (used) deck.test(gi); };
+      cell.ondragstart = e => { e.dataTransfer.setData('text/plain', String(s)); };
+      cell.ondragover = e => { e.preventDefault(); cell.classList.add('drag-over'); };
+      cell.ondragleave = () => cell.classList.remove('drag-over');
+      cell.ondrop = e => {
+        e.preventDefault();
+        cell.classList.remove('drag-over');
+        const file = e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) { sel = s; setImage(b, file); return; }  // arrastou uma imagem do computador
+        const from = Number(e.dataTransfer.getData('text/plain'));
+        if (Number.isNaN(from) || from === s) return renderDevice();
+        const arr = cfg.pages[page].buttons;
+        [arr[from], arr[s]] = [arr[s], arr[from]];
+        sel = s;
+        save();
+        renderAll();
+      };
+      grid.append(cell);
+    });
+  }
+  $('#prevPage').onclick = () => { if (page > 0) { page--; sel = 0; renderAll(); } };
+  $('#nextPage').onclick = () => { if (page < cfg.pages.length - 1) { page++; sel = 0; renderAll(); } };
+
+  // ---------------------------------------------------------- editor do botão
+  const SWATCHES = ['#19c3b1', '#1db954', '#5865f2', '#9146ff', '#007acc', '#ff0000', '#c81421', '#f58d00', '#ffd400', '#ff4fa3', '#ffffff', '#3a4650', '#1a1a1a'];
+  const ACTIONS = [
+    ['nada', 'Nada'], ['midia', 'Mídia e volume'], ['atalho', 'Atalho de teclado'], ['texto', 'Digitar um texto'],
+    ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'], ['pagina', 'Ir para página']
+  ];
+  const MEDIA = [['playpause', 'Play / Pause'], ['next', 'Próxima faixa'], ['prev', 'Faixa anterior'], ['stop', 'Parar'], ['volup', 'Volume +'], ['voldown', 'Volume -'], ['mute', 'Mudo']];
+  const OBS_OPS = [['gravar', 'Gravar (liga/desliga)'], ['live', 'Transmitir (liga/desliga)'], ['cena', 'Trocar de cena'], ['mutar', 'Mutar fonte de áudio'], ['replay', 'Salvar replay']];
+
+  function field(label, input, hint) {
+    const f = document.createElement('label');
+    f.className = 'field';
+    f.innerHTML = `<span>${esc(label)}</span>`;
+    f.append(input);
+    if (hint) { const h = document.createElement('span'); h.className = 'muted small'; h.textContent = hint; f.append(h); }
+    return f;
+  }
+  function input(value, oninput, attrs = {}) {
+    const i = document.createElement(attrs.tag || 'input');
+    delete attrs.tag;
+    Object.assign(i, attrs);
+    i.value = value == null ? '' : value;
+    i.oninput = () => oninput(i.value);
+    return i;
+  }
+  function select(options, value, onchange) {
+    const s = document.createElement('select');
+    for (const [v, l] of options) { const o = document.createElement('option'); o.value = v; o.textContent = l; s.append(o); }
+    s.value = value;
+    s.onchange = () => onchange(s.value);
+    return s;
+  }
+
+  function renderEditor() {
+    const ed = $('#editor');
+    const b = cur();
+    const gi = page * PER_PAGE + sel;
+    ed.innerHTML = `<div class="card-title">Botão ${sel + 1} da página ${page + 1}</div>`;
+    const changed = (redraw = true) => { save(); renderDevice(); if (redraw) renderEditor(); };
+
+    ed.append(field('Nome (aparece na tela)', input(b.label, v => { b.label = v; changed(false); }, { maxLength: 11, placeholder: 'Ex: Play' }),
+      'Até 11 letras, sem acento (a tela do UNO não tem acentos). Até 7 letras fica com letra grande.'));
+
+    const color = input(b.color, v => { b.color = v; changed(false); }, { type: 'color' });
+    const sw = document.createElement('div');
+    sw.className = 'swatches';
+    for (const c of SWATCHES) {
+      const s = document.createElement('button');
+      s.style.background = c;
+      s.title = c;
+      s.onclick = e => { e.preventDefault(); b.color = c; color.value = c; changed(false); };
+      sw.append(s);
+    }
+    const crow = document.createElement('div');
+    crow.className = 'row';
+    crow.append(color, sw);
+    ed.append(field('Cor', crow));
+
+    const icons = document.createElement('div');
+    icons.className = 'icons';
+    for (const [id, name] of window.DECK_ICONS) {
+      const ib = document.createElement('button');
+      ib.title = name;
+      ib.className = (!b.img && b.icon === id ? 'on' : '') + (id === 0 ? ' none' : '');
+      ib.innerHTML = id === 0 ? 'nada' : window.deckIconSvg(id, 22);
+      ib.onclick = e => { e.preventDefault(); b.icon = id; b.img = null; changed(); };
+      icons.append(ib);
+    }
+    ed.append(field('Ícone', icons));
+
+    // imagem própria
+    const imgBox = document.createElement('div');
+    imgBox.className = 'imgbox';
+    const fileIn = document.createElement('input');
+    fileIn.type = 'file';
+    fileIn.accept = 'image/*';
+    fileIn.style.display = 'none';
+    fileIn.onchange = () => { if (fileIn.files[0]) setImage(b, fileIn.files[0]); };
+    const pickImg = document.createElement('button');
+    pickImg.className = 'btn';
+    pickImg.textContent = b.img ? 'Trocar imagem' : 'Escolher imagem…';
+    pickImg.onclick = e => { e.preventDefault(); fileIn.click(); };
+    if (b.img) {
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      thumb.style.background = b.color;
+      thumb.innerHTML = iconHtml(b, fgFor(b.color), 1);
+      imgBox.append(thumb);
+    }
+    const imgRow = document.createElement('div');
+    imgRow.className = 'row';
+    imgRow.append(pickImg, fileIn);
+    if (b.img) {
+      const rm = document.createElement('button');
+      rm.className = 'btn danger';
+      rm.textContent = 'Remover';
+      rm.onclick = e => { e.preventDefault(); b.img = null; changed(); };
+      imgRow.append(rm);
+    }
+    imgBox.append(imgRow);
+    if (b.img) {
+      const tl = document.createElement('label');
+      tl.className = 'check';
+      const tc = document.createElement('input');
+      tc.type = 'checkbox';
+      tc.checked = !!b.imgTint;
+      tc.onchange = () => { b.imgTint = tc.checked; changed(); };
+      tl.append(tc, ' Pintar só o formato (fica branco ou preto, no estilo dos ícones)');
+      imgBox.append(tl);
+    }
+    ed.append(field('Ou uma imagem sua', imgBox, 'PNG com fundo transparente fica melhor. Dica: dá pra arrastar a imagem direto em cima do botão.'));
+
+    const a = b.action = b.action || { type: 'nada' };
+    ed.append(field('Quando apertar', select(ACTIONS, a.type, v => { b.action = { type: v }; if (v === 'midia') b.action.key = 'playpause'; if (v === 'obs') b.action.op = 'gravar'; if (v === 'pagina') b.action.page = 1; changed(); })));
+
+    const winOnly = ['midia', 'atalho', 'texto'].includes(a.type) && !isWin;
+    if (winOnly) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Essa ação por enquanto só funciona no Windows.' }));
+
+    if (a.type === 'midia') ed.append(field('Tecla', select(MEDIA, a.key, v => { a.key = v; save(); })));
+    if (a.type === 'atalho') {
+      const inp = input(a.keys, v => { a.keys = v; save(); }, { placeholder: 'ctrl+shift+m', spellcheck: false });
+      const rec = document.createElement('button');
+      rec.className = 'btn';
+      rec.textContent = 'Gravar';
+      rec.onclick = e => {
+        e.preventDefault();
+        rec.textContent = 'Aperte o atalho…';
+        rec.classList.add('recording');
+        const onKey = ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) return;
+          const parts = [];
+          if (ev.ctrlKey) parts.push('ctrl');
+          if (ev.shiftKey) parts.push('shift');
+          if (ev.altKey) parts.push('alt');
+          if (ev.metaKey) parts.push('win');
+          let k = ev.key.toLowerCase();
+          const map = { arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', ' ': 'space', escape: 'esc' };
+          if (map[k]) k = map[k];
+          else if (/^Key[A-Z]$/.test(ev.code)) k = ev.code.slice(3).toLowerCase();
+          else if (/^Digit\d$/.test(ev.code)) k = ev.code.slice(5);
+          parts.push(k);
+          a.keys = parts.join('+');
+          inp.value = a.keys;
+          save();
+          window.removeEventListener('keydown', onKey, true);
+          rec.textContent = 'Gravar';
+          rec.classList.remove('recording');
+        };
+        window.addEventListener('keydown', onKey, true);
+      };
+      const r = document.createElement('div');
+      r.className = 'row';
+      r.append(inp, rec);
+      ed.append(field('Atalho', r, 'Clique em Gravar e aperte a combinação. Ou escreva: ctrl, shift, alt, win, f1..f24, enter, esc, tab, space, up/down/left/right, letras e números.'));
+    }
+    if (a.type === 'texto') ed.append(field('Texto que vai ser digitado', input(a.text, v => { a.text = v; save(); }, { tag: 'textarea', rows: 4 }), 'Quebra de linha vira Enter.'));
+    if (a.type === 'site') ed.append(field('Link', input(a.url, v => { a.url = v; save(); }, { placeholder: 'https://…', spellcheck: false })));
+    if (a.type === 'comando') ed.append(field('Comando', input(a.cmd, v => { a.cmd = v; save(); }, { placeholder: 'code C:\\projetos\\rune', spellcheck: false }), 'Roda no terminal, escondido. Ex: "code", "start spotify:", "shutdown /s /t 60".'));
+    if (a.type === 'abrir') {
+      const p = input(a.path, v => { a.path = v; save(); }, { placeholder: 'C:\\Program Files\\…\\programa.exe', spellcheck: false });
+      const pick = document.createElement('button');
+      pick.className = 'btn';
+      pick.textContent = 'Procurar';
+      pick.onclick = async e => { e.preventDefault(); const f = await deck.pickFile(); if (f) { a.path = f; p.value = f; if (!b.label) { b.label = ascii(f.split(/[\\/]/).pop().replace(/\.[^.]+$/, '')).slice(0, 11); } changed(); } };
+      const r = document.createElement('div');
+      r.className = 'row';
+      r.append(p, pick);
+      ed.append(field('Programa, atalho (.lnk) ou arquivo', r));
+      ed.append(field('Argumentos (opcional)', input(a.args, v => { a.args = v; save(); }, { spellcheck: false })));
+    }
+    if (a.type === 'obs') {
+      ed.append(field('O que fazer no OBS', select(OBS_OPS, a.op, v => { a.op = v; changed(); })));
+      if (a.op === 'cena') ed.append(field('Nome da cena (igual ao OBS)', obsNameInput(a, 'scene', 'scenes')));
+      if (a.op === 'mutar') ed.append(field('Nome da fonte de áudio (igual ao OBS)', obsNameInput(a, 'input', 'inputs')));
+      if (!cfg.obs.enabled) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Ative a conexão com o OBS na aba Configurações.' }));
+      else ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Botões do OBS acendem sozinhos quando está gravando, ao vivo, na cena certa ou mutado.' }));
+    }
+    if (a.type === 'pagina') ed.append(field('Página', select(cfg.pages.map((_, i) => [String(i + 1), 'Página ' + (i + 1)]), String(a.page || 1), v => { a.page = Number(v); save(); })));
+
+    if (!['obs', 'nada', 'pagina'].includes(a.type)) {
+      const rl = document.createElement('label');
+      rl.className = 'check';
+      const rc = document.createElement('input');
+      rc.type = 'checkbox';
+      rc.checked = !!b.repeat;
+      rc.onchange = () => { b.repeat = rc.checked; changed(); };
+      rl.append(rc, ' Segurar repete (bom pra volume: segura e vai baixando)');
+      ed.append(rl);
+    }
+    if (a.type !== 'obs' && a.type !== 'nada' && !b.repeat) {
+      const lbl = document.createElement('label');
+      lbl.className = 'check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!b.toggle;
+      cb.onchange = () => { b.toggle = cb.checked; save(); };
+      lbl.append(cb, ' Acende/apaga a cada toque (bom pra mudo, mic...)');
+      ed.append(lbl);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'row';
+    const test = document.createElement('button');
+    test.className = 'btn primary';
+    test.textContent = 'Testar';
+    test.onclick = () => deck.test(gi);
+    const clear = document.createElement('button');
+    clear.className = 'btn danger';
+    clear.textContent = 'Limpar botão';
+    clear.onclick = () => { cfg.pages[page].buttons[sel] = { label: '', color: '#19c3b1', icon: 0, action: { type: 'nada' }, toggle: false }; changed(); };
+    row.append(test, clear);
+    ed.append(row);
+  }
+
+  function obsNameInput(a, key, listKey) {
+    const id = 'dl_' + listKey;
+    const inp = input(a[key], v => { a[key] = v; save(); }, { spellcheck: false });
+    inp.setAttribute('list', id);
+    let dl = document.getElementById(id);
+    if (!dl) { dl = document.createElement('datalist'); dl.id = id; document.body.append(dl); }
+    dl.innerHTML = (OBS[listKey] || []).map(n => `<option value="${esc(n)}">`).join('');
+    return inp;
+  }
+
+  // ---------------------------------------------------------- configurações
+  function renderSettings() {
+    $('#rotation').value = String((cfg.rotation | 0) & 3);
+    $('#barMode').value = cfg.barMode;
+    $('#barText').value = cfg.barText || '';
+    $('#barTextField').style.display = cfg.barMode === 'texto' ? '' : 'none';
+    $('#obsEnabled').checked = !!cfg.obs.enabled;
+    $('#obsUrl').value = cfg.obs.url;
+    $('#obsPass').value = cfg.obs.password;
+    $('#startHidden').checked = !!cfg.startHidden;
+  }
+  $('#rotation').onchange = e => { cfg.rotation = Number(e.target.value); save(); renderDevice(); };
+  $('#barMode').onchange = e => { cfg.barMode = e.target.value; save(); renderSettings(); renderDevice(); };
+  $('#barText').oninput = e => { cfg.barText = e.target.value; save(); renderDevice(); };
+  $('#obsEnabled').onchange = e => { cfg.obs.enabled = e.target.checked; save(); obsConnect(); renderEditor(); };
+  $('#obsUrl').onchange = e => { cfg.obs.url = e.target.value.trim(); save(); obsConnect(); };
+  $('#obsPass').onchange = e => { cfg.obs.password = e.target.value; save(); obsConnect(); };
+  $('#startHidden').onchange = e => { cfg.startHidden = e.target.checked; save(); };
+  $('#login').checked = await deck.loginGet();
+  $('#login').onchange = e => deck.loginSet(e.target.checked);
+  $('#fwSave').onclick = async () => { if (await deck.saveFirmware()) toast('Firmware salvo!'); };
+  $('#fwCopy').onclick = async () => { await navigator.clipboard.writeText(await deck.firmware()); toast('Código copiado. Cole na IDE e grave no UNO.'); };
+  document.querySelectorAll('.tabs button').forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === b.dataset.tab));
+    };
+  });
+
+  // ---------------------------------------------------------- porta e status
+  async function renderPorts() {
+    const s = $('#port');
+    const ports = await deck.ports();
+    s.innerHTML = '<option value="auto">Automático</option>' + ports.map(p => `<option value="${esc(p.path)}">${esc(p.path)}${p.name ? ' · ' + esc(p.name) : ''}</option>`).join('');
+    s.value = ports.some(p => p.path === cfg.port) ? cfg.port : 'auto';
+  }
+  $('#port').onfocus = renderPorts;
+  $('#port').onchange = e => { cfg.port = e.target.value; deck.setCfg(cfg).then(() => deck.reconnect()); };
+  $('#reconnect').onclick = () => deck.reconnect();
+
+  let fwInfo = { fw: null, fwApp: null, flashing: false };
+  let upd = await deck.updateGet();
+  function renderBanner() {
+    const b = $('#banner');
+    const btn = $('#bannerBtn');
+    if (upd.state === 'pronto') {
+      $('#bannerText').textContent = `A versão ${upd.version} do DeckFriend está pronta.`;
+      btn.textContent = 'Reiniciar e atualizar';
+      btn.onclick = () => deck.updateInstall();
+      b.classList.remove('hidden');
+    } else if (connected && fwInfo.fw && fwInfo.fwApp && fwInfo.fw < fwInfo.fwApp && !fwInfo.flashing) {
+      $('#bannerText').textContent = `Tem firmware novo pro deck (versão ${fwInfo.fwApp}; o UNO está com a ${fwInfo.fw}).`;
+      btn.textContent = 'Atualizar o deck';
+      btn.onclick = flashFw;
+      b.classList.remove('hidden');
+    } else b.classList.add('hidden');
+  }
+  function renderFw() {
+    const tag = $('#fwTag');
+    if (fwInfo.flashing) { tag.textContent = 'gravando…'; tag.className = 'tag'; }
+    else if (!connected || !fwInfo.fw) { tag.textContent = `app tem a v${fwInfo.fwApp || '?'}`; tag.className = 'tag'; }
+    else if (fwInfo.fw < fwInfo.fwApp) { tag.textContent = `deck v${fwInfo.fw}, tem v${fwInfo.fwApp}`; tag.className = 'tag err'; }
+    else { tag.textContent = `v${fwInfo.fw} em dia`; tag.className = 'tag ok'; }
+    $('#fwFlash').disabled = !!fwInfo.flashing;
+    $('#fwFlash').textContent = fwInfo.flashing ? 'Gravando…' : 'Gravar firmware no UNO';
+  }
+  async function flashFw() {
+    const log = $('#fwLog');
+    log.textContent = '';
+    log.classList.remove('hidden');
+    document.querySelector('.tabs [data-tab="settings"]').click();
+    try { await deck.flashFirmware(); toast('Firmware gravado!'); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''), 'err'); }
+  }
+  $('#fwFlash').onclick = flashFw;
+  deck.onFwLog(t => { const l = $('#fwLog'); l.classList.remove('hidden'); l.textContent += t; l.scrollTop = l.scrollHeight; });
+  function renderUpd() {
+    $('#appVer').textContent = 'v' + upd.current;
+    const txt = {
+      procurando: 'Procurando versão nova…', 'em-dia': 'Você está na versão mais nova.',
+      baixando: `Baixando a versão ${upd.version || ''}… ${upd.percent || 0}%`, pronto: `A versão ${upd.version} está pronta pra instalar.`,
+      erro: 'Não consegui procurar atualização agora (sem internet?).'
+    }[upd.state];
+    $('#updText').textContent = !upd.packaged ? 'Atualização automática só funciona no app instalado (não no npm start).' : (txt || 'O DeckFriend procura versão nova sozinho e baixa em segundo plano.');
+    $('#updInstall').classList.toggle('hidden', upd.state !== 'pronto');
+    renderBanner();
+  }
+  $('#updCheck').onclick = () => deck.updateCheck();
+  $('#updInstall').onclick = () => deck.updateInstall();
+  deck.onUpdate(u => { upd = Object.assign(upd, u); renderUpd(); });
+
+  function setStatus(s) {
+    connected = s.connected;
+    fwInfo = { fw: s.fw, fwApp: s.fwApp, flashing: s.flashing };
+    renderFw();
+    renderBanner();
+    const el = $('#status');
+    el.classList.toggle('on', s.connected);
+    el.querySelector('span').textContent = s.connected ? `Conectado em ${s.port}` : 'Procurando o UNO…';
+    renderDevice();
+  }
+  deck.onStatus(setStatus);
+  setStatus(await deck.serialStatus());
+  deck.onLit(entries => { lit = new Map(entries); renderDevice(); });
+  deck.onDeckPage(p => { if (p < cfg.pages.length) { page = p; sel = 0; renderAll(); } });
+  deck.onRotation(r => { cfg.rotation = r; renderSettings(); renderDevice(); });
+  deck.onLog(({ text, kind, t }) => {
+    const box = $('#log');
+    const d = new Date(t);
+    const line = document.createElement('div');
+    line.className = kind;
+    line.innerHTML = `<span>${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}</span>${esc(text)}`;
+    box.prepend(line);
+    while (box.children.length > 60) box.lastChild.remove();
+    if (kind === 'err') toast(text, 'err');
+  });
+  setInterval(() => { if (cfg.barMode === 'relogio') $('#barMsg').textContent = barText(); }, 10000);
+
+  // ---------------------------------------------------------- OBS (WebSocket v5)
+  const OBS = { ws: null, ok: false, id: 0, pending: new Map(), retry: null, record: false, stream: false, scene: '', mutes: {}, scenes: [], inputs: [] };
+  const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const sha = async s => b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  function obsTag(text, cls) { const t = $('#obsStatus'); t.textContent = text; t.className = 'tag ' + (cls || ''); }
+  function pushObs() { deck.obsState({ connected: OBS.ok, record: OBS.record, stream: OBS.stream, scene: OBS.scene, mutes: OBS.mutes }); }
+  function req(type, data) {
+    return new Promise((res, rej) => {
+      if (!OBS.ok) return rej(new Error('OBS desconectado'));
+      const id = 'r' + (++OBS.id);
+      OBS.pending.set(id, { res, rej });
+      OBS.ws.send(JSON.stringify({ op: 6, d: { requestType: type, requestId: id, requestData: data || {} } }));
+      setTimeout(() => { if (OBS.pending.has(id)) { OBS.pending.delete(id); rej(new Error('OBS não respondeu')); } }, 4000);
+    });
+  }
+  async function obsSync() {
+    try {
+      OBS.record = (await req('GetRecordStatus')).outputActive;
+      OBS.stream = (await req('GetStreamStatus')).outputActive;
+      const sc = await req('GetSceneList');
+      OBS.scene = sc.currentProgramSceneName;
+      OBS.scenes = (sc.scenes || []).map(s => s.sceneName).reverse();
+      const inp = await req('GetInputList');
+      OBS.inputs = (inp.inputs || []).map(i => i.inputName);
+      for (const b of cfg.pages.flatMap(p => p.buttons)) {
+        if (b.action && b.action.type === 'obs' && b.action.op === 'mutar' && b.action.input) {
+          try { OBS.mutes[b.action.input] = (await req('GetInputMute', { inputName: b.action.input })).inputMuted; } catch { /* fonte não existe */ }
+        }
+      }
+    } catch (e) { console.warn(e); }
+    pushObs();
+    renderEditor();
+  }
+  function obsConnect() {
+    clearTimeout(OBS.retry);
+    if (OBS.ws) { OBS.ws.onclose = null; try { OBS.ws.close(); } catch { /* ok */ } OBS.ws = null; }
+    OBS.ok = false;
+    pushObs();
+    if (!cfg.obs.enabled) { obsTag('desligado'); return; }
+    obsTag('conectando…');
+    let ws;
+    try { ws = new WebSocket(cfg.obs.url); } catch { obsTag('endereço inválido', 'err'); return; }
+    OBS.ws = ws;
+    ws.onmessage = async e => {
+      const m = JSON.parse(e.data);
+      if (m.op === 0) {
+        const ident = { rpcVersion: 1, eventSubscriptions: 4 | 8 | 64 };
+        if (m.d.authentication) {
+          const secret = await sha(cfg.obs.password + m.d.authentication.salt);
+          ident.authentication = await sha(secret + m.d.authentication.challenge);
+        }
+        ws.send(JSON.stringify({ op: 1, d: ident }));
+      } else if (m.op === 2) {
+        OBS.ok = true;
+        obsTag('conectado', 'ok');
+        obsSync();
+      } else if (m.op === 5) {
+        const { eventType: t, eventData: d } = m.d;
+        if (t === 'RecordStateChanged') OBS.record = d.outputActive;
+        else if (t === 'StreamStateChanged') OBS.stream = d.outputActive;
+        else if (t === 'CurrentProgramSceneChanged') OBS.scene = d.sceneName;
+        else if (t === 'InputMuteStateChanged') OBS.mutes[d.inputName] = d.inputMuted;
+        else if (t === 'SceneListChanged') { obsSync(); return; }
+        else return;
+        pushObs();
+      } else if (m.op === 7) {
+        const p = OBS.pending.get(m.d.requestId);
+        if (!p) return;
+        OBS.pending.delete(m.d.requestId);
+        if (m.d.requestStatus.result) p.res(m.d.responseData || {});
+        else p.rej(new Error(m.d.requestStatus.comment || 'erro ' + m.d.requestStatus.code));
+      }
+    };
+    ws.onclose = e => {
+      const wasOk = OBS.ok;
+      OBS.ok = false;
+      pushObs();
+      if (e.code === 4009) { obsTag('senha errada', 'err'); return; }
+      obsTag(wasOk ? 'caiu, tentando de novo…' : 'OBS fechado?', 'err');
+      OBS.retry = setTimeout(obsConnect, 5000);
+    };
+  }
+  deck.onObsDo(async a => {
+    try {
+      if (!OBS.ok) throw new Error('OBS não está conectado');
+      if (a.op === 'gravar') await req('ToggleRecord');
+      else if (a.op === 'live') await req('ToggleStream');
+      else if (a.op === 'cena') await req('SetCurrentProgramScene', { sceneName: a.scene });
+      else if (a.op === 'mutar') await req('ToggleInputMute', { inputName: a.input });
+      else if (a.op === 'replay') await req('SaveReplayBuffer');
+    } catch (e) { toast('OBS: ' + e.message, 'err'); }
+  });
+
+  // ---------------------------------------------------------- início
+  function renderAll() { renderPages(); renderDevice(); renderEditor(); }
+  renderSettings();
+  renderPorts();
+  renderAll();
+  renderUpd();
+  obsConnect();
+})();

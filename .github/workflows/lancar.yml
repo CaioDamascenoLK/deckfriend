@@ -1,0 +1,23 @@
+# Gera o instalador do Windows e publica no GitHub Releases quando você manda uma tag v*.
+# O DeckFriend instalado nos PCs procura essas versões e se atualiza sozinho.
+name: Lançar versão
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: npx electron-builder --win nsis --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
