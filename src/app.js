@@ -169,15 +169,27 @@
     return btoa(bin);
   }
 
+  // ícone embutido vira SVG colorido -> imagem (o firmware 13+ não desenha ícone sozinho: economiza ~3 KB)
+  function iconSrc(b) {
+    const it = window.DECK_ICONS.find(x => x[0] === b.icon);
+    if (!it || !it[2]) return null;
+    const fg = fgFor(b.color);
+    const body = it[2].replace(/var\(--bg\)/g, b.color).replace(/currentColor/g, fg);
+    return 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="128" height="128" fill="${fg}">${body}</svg>`);
+  }
   async function makeIcon(b) {
     if (b.img && !b.imgSrc) b.imgSrc = b.img; // configuração da v0.2/0.3
     delete b.img; delete b.imgRle; delete b.imgSize;
-    if (!b.imgSrc) { delete b.imgFrames; delete b.imgKey; delete b.imgW; delete b.imgH; return; }
-    const { w, h } = imgDims(b);
-    const key = [b.imgSrc.length, b.imgSrc.slice(-48), b.color, w, h, b.imgMode, b.imgFit, !!b.imgTint, b.imgMode === 'full' ? b.label : ''].join('|');
+    const src = b.imgSrc || (b.icon ? iconSrc(b) : null);
+    if (!src) { delete b.imgFrames; delete b.imgKey; delete b.imgW; delete b.imgH; delete b.imgFull; return; }
+    // ícone embutido: modo ícone, tamanho fixo, já vem na cor certa
+    const v = b.imgSrc ? b : { ...b, imgMode: 'icon', imgScale: 62, imgTint: false };
+    const { w, h } = imgDims(v);
+    const key = [src.length, src.slice(-48), b.color, w, h, v.imgMode, v.imgFit, !!v.imgTint, v.imgMode === 'full' ? b.label : '', b.imgSrc ? '' : 'ic' + b.icon].join('|');
+    b.imgFull = !!(b.imgSrc && b.imgMode === 'full');
     if (b.imgKey === key && b.imgFrames && b.imgFrames.length) return;
-    const frames = await sourceFrames(b.imgSrc);
-    b.imgFrames = frames.map(f => ({ rle: rleB64(drawFrame(f.img, b, w, h)), d: f.d }));
+    const frames = await sourceFrames(src);
+    b.imgFrames = frames.map(f => ({ rle: rleB64(drawFrame(f.img, v, w, h)), d: f.d }));
     b.imgW = w;
     b.imgH = h;
     b.imgKey = key;
@@ -1154,7 +1166,8 @@
 
   // ---------------------------------------------------------- início
   function renderAll() { renderPages(); renderDevice(); renderEditor(); renderPageCard(); }
-  if (cfg.pages.some(p => p.buttons.some(b => b.img || (b.imgSrc && !b.imgFrames)))) { await buildImages(); deck.setCfg(cfg); }
+  // prepara o que faltar: imagens antigas, ícones embutidos que ainda não viraram imagem (firmware 13+)
+  if (cfg.pages.some(p => p.buttons.some(b => b.img || ((b.imgSrc || b.icon) && !b.imgFrames) || (b.imgFrames && b.imgFull === undefined)))) { await buildImages(); deck.setCfg(cfg); }
   renderSettings();
   renderPorts();
   renderAll();

@@ -17,7 +17,7 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 12
+#define FW_VERSION 13
 #define BAUD 500000  // 500k. (A 1M, os ~0,7 ms da leitura do touch já bastavam pra transbordar a caixa de 63 bytes.)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
@@ -227,146 +227,7 @@ void cellRect(uint8_t s, int &x, int &y, int &w, int &h) {
   y = BAR_H + GAP + (s / c) * (h + GAP);
 }
 
-void thickLine(int x0, int y0, int x1, int y1, uint16_t c) {
-  tft.drawLine(x0, y0, x1, y1, c);
-  tft.drawLine(x0 + 1, y0, x1 + 1, y1, c);
-  tft.drawLine(x0, y0 + 1, x1, y1 + 1, c);
-}
-
-void speaker(int cx, int cy, uint16_t c) {
-  tft.fillRect(cx - 14, cy - 5, 7, 10, c);
-  tft.fillTriangle(cx - 8, cy, cx, cy - 11, cx, cy + 11, c);
-}
-
-void mic(int cx, int cy, uint16_t c) {
-  tft.fillRoundRect(cx - 5, cy - 14, 10, 18, 5, c);
-  tft.drawCircleHelper(cx, cy, 9, 4 | 8, c);
-  tft.drawCircleHelper(cx, cy, 10, 4 | 8, c);
-  tft.fillRect(cx - 1, cy + 10, 3, 4, c);
-  tft.fillRect(cx - 6, cy + 13, 12, 2, c);
-}
-
-void drawIcon(uint8_t id, int cx, int cy, uint16_t c, uint16_t bg) {
-  switch (id) {
-    case 1:  // play/pause
-      tft.fillTriangle(cx - 13, cy - 11, cx - 13, cy + 11, cx + 1, cy, c);
-      tft.fillRect(cx + 5, cy - 11, 4, 22, c);
-      tft.fillRect(cx + 11, cy - 11, 4, 22, c);
-      break;
-    case 2:  // próxima
-      tft.fillTriangle(cx - 14, cy - 10, cx - 14, cy + 10, cx - 1, cy, c);
-      tft.fillTriangle(cx - 1, cy - 10, cx - 1, cy + 10, cx + 12, cy, c);
-      tft.fillRect(cx + 12, cy - 10, 3, 21, c);
-      break;
-    case 3:  // anterior
-      tft.fillTriangle(cx + 14, cy - 10, cx + 14, cy + 10, cx + 1, cy, c);
-      tft.fillTriangle(cx + 1, cy - 10, cx + 1, cy + 10, cx - 12, cy, c);
-      tft.fillRect(cx - 15, cy - 10, 3, 21, c);
-      break;
-    case 4:  // volume +
-      speaker(cx - 2, cy, c);
-      tft.fillRect(cx + 4, cy - 1, 11, 3, c);
-      tft.fillRect(cx + 8, cy - 5, 3, 11, c);
-      break;
-    case 5:  // volume -
-      speaker(cx - 2, cy, c);
-      tft.fillRect(cx + 4, cy - 1, 11, 3, c);
-      break;
-    case 6:  // mudo
-      speaker(cx - 2, cy, c);
-      thickLine(cx + 4, cy - 6, cx + 14, cy + 6, c);
-      thickLine(cx + 4, cy + 6, cx + 14, cy - 6, c);
-      break;
-    case 7:  // microfone
-      mic(cx, cy, c);
-      break;
-    case 8:  // microfone desligado
-      mic(cx, cy, c);
-      thickLine(cx - 13, cy - 13, cx + 12, cy + 13, bg);
-      thickLine(cx - 12, cy - 14, cx + 13, cy + 12, c);
-      break;
-    case 9:  // gravar
-      tft.fillCircle(cx, cy, 9, c);
-      tft.drawCircle(cx, cy, 13, c);
-      tft.drawCircle(cx, cy, 14, c);
-      break;
-    case 10:  // ao vivo
-      tft.fillCircle(cx, cy, 4, c);
-      tft.drawCircleHelper(cx, cy, 9, 1 | 8, c);
-      tft.drawCircleHelper(cx, cy, 9, 2 | 4, c);
-      tft.drawCircleHelper(cx, cy, 14, 1 | 8, c);
-      tft.drawCircleHelper(cx, cy, 14, 2 | 4, c);
-      tft.fillRect(cx - 3, cy - 15, 7, 30, bg);
-      tft.fillCircle(cx, cy, 4, c);
-      break;
-    case 11:  // cena
-      tft.drawRect(cx - 15, cy - 11, 30, 22, c);
-      tft.drawRect(cx - 14, cy - 10, 28, 20, c);
-      tft.fillRect(cx - 10, cy - 6, 9, 12, c);
-      tft.fillRect(cx + 2, cy - 6, 8, 5, c);
-      tft.fillRect(cx + 2, cy + 1, 8, 5, c);
-      break;
-    case 12:  // site
-      tft.drawCircle(cx, cy, 13, c);
-      tft.drawCircle(cx, cy, 12, c);
-      tft.drawRoundRect(cx - 5, cy - 12, 11, 25, 5, c);
-      tft.drawFastHLine(cx - 12, cy, 25, c);
-      break;
-    case 13:  // pasta / programa
-      tft.fillRect(cx - 15, cy - 11, 12, 5, c);
-      tft.fillRoundRect(cx - 15, cy - 7, 30, 19, 2, c);
-      break;
-    case 14:  // controle (jogo)
-      tft.fillRoundRect(cx - 16, cy - 9, 32, 18, 9, c);
-      tft.fillRect(cx - 11, cy - 1, 9, 3, bg);
-      tft.fillRect(cx - 8, cy - 4, 3, 9, bg);
-      tft.fillCircle(cx + 6, cy - 2, 2, bg);
-      tft.fillCircle(cx + 10, cy + 2, 2, bg);
-      break;
-    case 15:  // código
-      thickLine(cx - 6, cy - 9, cx - 14, cy, c);
-      thickLine(cx - 14, cy, cx - 6, cy + 9, c);
-      thickLine(cx + 6, cy - 9, cx + 13, cy, c);
-      thickLine(cx + 13, cy, cx + 6, cy + 9, c);
-      thickLine(cx + 3, cy - 12, cx - 3, cy + 12, c);
-      break;
-    case 16:  // fone
-      tft.drawCircleHelper(cx, cy + 1, 13, 1 | 2, c);
-      tft.drawCircleHelper(cx, cy + 1, 12, 1 | 2, c);
-      tft.fillRoundRect(cx - 15, cy - 1, 7, 13, 2, c);
-      tft.fillRoundRect(cx + 8, cy - 1, 7, 13, 2, c);
-      break;
-    case 17:  // raio (macro)
-      tft.fillTriangle(cx + 3, cy - 14, cx - 10, cy + 2, cx + 1, cy + 2, c);
-      tft.fillTriangle(cx - 3, cy + 14, cx + 10, cy - 2, cx - 1, cy - 2, c);
-      break;
-    case 18:  // desligar
-      tft.drawCircle(cx, cy + 1, 12, c);
-      tft.drawCircle(cx, cy + 1, 11, c);
-      tft.fillRect(cx - 5, cy - 13, 11, 9, bg);
-      tft.fillRect(cx - 1, cy - 14, 3, 14, c);
-      break;
-    case 19:  // chat
-      tft.fillRoundRect(cx - 15, cy - 12, 30, 19, 5, c);
-      tft.fillTriangle(cx - 7, cy + 6, cx - 7, cy + 13, cx, cy + 6, c);
-      break;
-    case 20:  // terminal
-      tft.drawRect(cx - 15, cy - 11, 30, 23, c);
-      thickLine(cx - 10, cy - 5, cx - 5, cy, c);
-      thickLine(cx - 5, cy, cx - 10, cy + 5, c);
-      tft.fillRect(cx - 1, cy + 4, 9, 2, c);
-      break;
-    case 21:  // câmera / print
-      tft.fillRoundRect(cx - 15, cy - 9, 21, 18, 3, c);
-      tft.fillTriangle(cx + 7, cy, cx + 15, cy - 8, cx + 15, cy + 8, c);
-      break;
-    case 22:  // música
-      tft.fillCircle(cx - 6, cy + 8, 5, c);
-      tft.fillRect(cx - 2, cy - 13, 3, 21, c);
-      tft.fillTriangle(cx + 1, cy - 13, cx + 11, cy - 7, cx + 1, cy - 4, c);
-      break;
-  }
-}
+// Os ícones são desenhados pelo app do PC e chegam como imagem (economiza ~3 KB de flash).
 
 void iconCenter(uint8_t s, bool hasLabel, int &cx, int &cy) {
   int x, y, w, h;
@@ -440,7 +301,7 @@ void drawButton(uint8_t s) {
   if (isLit(gi)) drawLit(s);
   int cx, cy;
   iconCenter(s, label[0], cx, cy);
-  if (icon && icon != ICON_IMG) drawIcon(icon, cx, cy, px(fg), px(bg));
+  // ícone (embutido ou imagem) chega do PC como imagem depois (W)
   if (label[0]) {
     uint8_t len = strlen(label);
     uint8_t size = len <= 7 ? 2 : 1;

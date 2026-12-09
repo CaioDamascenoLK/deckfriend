@@ -515,7 +515,7 @@ function queueImage(gi, b, data) {
   if (!data.length) return; // nada mudou nesse quadro
   const id = ++imgSeq;
   const chunk = serial.chunk || 60;
-  queueLine(`X,${gi},${b.imgW},${b.imgH},${data.length},${b.imgMode === 'full' ? 1 : 0}`, id);
+  queueLine(`X,${gi},${b.imgW},${b.imgH},${data.length},${b.imgFull ? 1 : 0}`, id);
   for (let o = 0; o < data.length; o += chunk) serial.queue.push({ bin: data.subarray(o, o + chunk), img: id, gi });
   pump();
 }
@@ -576,6 +576,7 @@ function sendImages(pg) {
   const now = Date.now();
   p.buttons.forEach((b, s) => {
     if (isLive(b)) return; // botão vivo: quem desenha é a interface (live:frame)
+    if (!b.imgSrc && !b.icon) return;
     const frames = framesOf(b);
     if (!frames) return;
     const gi = pg * PER_PAGE + s;
@@ -612,7 +613,7 @@ ipcMain.handle('live:frame', (e, { ci, s, w, h, rle }) => {
   const prev = liveShown.get(gi);
   const r = encodeFrame(cur, prev && prev.length === cur.length ? prev : null, 0);
   liveShown.set(gi, r.shown);
-  queueImage(gi, { imgW: w, imgH: h, imgMode: 'full' }, r.buf);
+  queueImage(gi, { imgW: w, imgH: h, imgFull: true }, r.buf);
   return true;
 });
 
@@ -653,10 +654,10 @@ function sendConfig() {
   const { order, nav } = deckOrder();
   queueLine(`N,${nav},${order.length}`);
   order.forEach((ci, pi) => cfg.pages[ci].buttons.forEach((b, s) => {
-    const hasImg = isLive(b) || !!(b.imgSrc && b.imgFrames && b.imgFrames.length);
+    const hasImg = isLive(b) || !!((b.imgSrc || b.icon) && b.imgFrames && b.imgFrames.length);
     const used = b.label || b.icon || hasImg;
     const icon = hasImg ? 255 : (b.icon | 0);
-    const flags = (b.repeat ? 1 : 0) | (hasImg && (b.imgMode === 'full' || isLive(b)) ? 2 : 0);
+    const flags = (b.repeat ? 1 : 0) | (hasImg && (b.imgFull || isLive(b)) ? 2 : 0);
     queueLine(`B,${pi * PER_PAGE + s},${used ? hex565(b.color) : '0'},${used ? icon : 0},${flags},${ascii(b.label).slice(0, 11)}`);
   }));
   const maxDeck = (serial.fwVersion || 0) >= 7 ? MAX_PAGES : 4;
