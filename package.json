@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis",
-    "lancar": "npm version patch && git push --follow-tags"
+    "lancar": "npm version patch --no-git-tag-version && git commit -am \"Nova versão\" && git push"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",

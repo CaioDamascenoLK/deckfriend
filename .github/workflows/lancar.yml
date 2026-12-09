@@ -1,10 +1,13 @@
-# Gera o instalador do Windows e publica no GitHub Releases quando você manda uma tag v*.
+# Gera o instalador do Windows e publica no GitHub Releases.
+# Roda quando o package.json muda na main: se a versão dele ainda não tem release, lança.
 # O DeckFriend instalado nos PCs procura essas versões e se atualiza sozinho.
 name: Lançar versão
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,10 +17,29 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+
+      - name: Ver se essa versão já foi lançada
+        id: v
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "v$V já existe, nada pra fazer."
+            echo "existe=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.v.outputs.existe != '1'
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
-      - run: npx electron-builder --win nsis --publish always
+
+      - if: steps.v.outputs.existe != '1'
+        run: npm install
+
+      - if: steps.v.outputs.existe != '1'
+        run: npx electron-builder --win nsis --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
