@@ -935,7 +935,7 @@
     renderBanner();
     const el = $('#status');
     el.classList.toggle('on', s.connected);
-    el.querySelector('span').textContent = s.connected ? `Conectado em ${s.port}` : 'Procurando o UNO…';
+    el.querySelector('span').textContent = s.connected ? `Conectado em ${s.port}${s.screen ? ' · tela ' + s.screen : ''}` : 'Procurando o UNO…';
     renderDevice();
   }
   deck.onStatus(setStatus);

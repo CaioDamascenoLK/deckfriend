@@ -345,7 +345,8 @@ function armTimer() {
   clearTimeout(serial.timer);
   // O UNO desiste de uma imagem travada em 1,5 s. Então o PC espera mais que isso (2,5 s) e,
   // se nada respondeu, assume que perdeu a sincronia: limpa a fila e manda tudo de novo.
-  if (serial.waitLine || serial.inflight) serial.timer = setTimeout(resync, 2500);
+  if (serial.inflight) serial.timer = setTimeout(resync, 2500);   // imagem travada no meio: ressincroniza
+  else if (serial.waitLine) serial.timer = setTimeout(() => { serial.waitLine = false; pump(); }, 1500); // linha sem resposta: só segue
 }
 function resync() {
   serial.waitLine = false;
@@ -371,8 +372,9 @@ function pump() {
     if (serial.waitLine || serial.inflight) break;
     serial.queue.shift();
     if (it.img) serial.imgActive = it.img;
-    serial.waitLine = true;
     serial.port.write(it.line + '\n');
+    if (it.noAck) continue;
+    serial.waitLine = true;
     break;
   }
   armTimer();
@@ -613,7 +615,7 @@ function sendBar(force = true) {
 }
 
 function status() {
-  send('status', { connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing });
+  send('status', { connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing, screen: serial.screen });
   if (tray) tray.setToolTip(serial.ready ? `DeckFriend: conectado em ${serial.path}` : 'DeckFriend: procurando o UNO…');
 }
 
@@ -696,7 +698,10 @@ function onLine(raw) {
     serial.chunk = Number(l.split(',')[5]) || 60;     // tamanho do pedaço que o UNO aguenta
     serial.window = Number(l.split(',')[6]) || 1;     // quantos pedaços podem ir sem esperar
     const ram = Number(l.split(',')[7]);
-    if (ram > 0 && !wasReady) log(`Deck: firmware ${serial.fwVersion}, ${BAUDS[baudIdx]} baud, ${ram} bytes de RAM livre`);
+    const TELAS = { '7789': 'ST7789', '9341': 'ILI9341', '9486': 'ILI9486', '9488': 'ILI9488', '9481': 'ILI9481', '9325': 'ILI9325', '7796': 'ST7796', '6814': 'RM68140', '1581': 'R61581', '9595': 'HX8347-I', '7783': 'ST7781', '5408': 'SPFD5408', '154': 'S6D0154', '8357': 'HX8357D' };
+    const tid = (l.split(',')[8] || '').trim().toUpperCase();
+    serial.screen = tid ? (TELAS[tid.replace(/^0+/, '')] || 'desconhecida') + ' (0x' + tid + ')' : null;
+    if (ram > 0 && !wasReady) log(`Deck: firmware ${serial.fwVersion}, ${BAUDS[baudIdx]} baud, ${ram} bytes de RAM livre${serial.screen ? ', tela ' + serial.screen : ''}`);
     if (ram > 0 && ram < 150) log('O UNO está com pouca RAM livre; se travar, me avise.', 'warn');
     serial.quiet = false;
     if (serial.fwVersion < fw.bundledVersion()) log(`O deck está com o firmware ${serial.fwVersion}; tem o ${fw.bundledVersion()} pra gravar.`, 'warn');
@@ -726,7 +731,11 @@ setInterval(() => {
   if (serial.flashing) return;
   if (!serial.port) { connect(); return; }
   if (serial.ready) {
-    if (!serial.queue.length && !serial.inflight && !serial.waitLine) queueLine('K'); // com GIF rodando, os X já mantêm o deck "online"
+    if (!serial.queue.length && !serial.inflight && !serial.waitLine) {
+      if ((serial.fwVersion || 0) >= 11) queueLine('K');
+      else serial.queue.push({ line: 'K', noAck: true }); // firmware até 10 não responde o K
+      pump();
+    }
     sendBar(false);
   }
 }, 2000);
@@ -771,7 +780,7 @@ ipcMain.handle('apps:foreground', () => foregroundApp());
 ipcMain.handle('apps:open', () => openApps());
 ipcMain.handle('ports:list', async () => (await SerialPort.list()).map(p => ({ path: p.path, name: p.friendlyName || p.manufacturer || '', vid: p.vendorId })));
 ipcMain.handle('serial:reconnect', async () => { disconnect(); await new Promise(r => setTimeout(r, 500)); connect(); });
-ipcMain.handle('serial:status', () => ({ connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing }));
+ipcMain.handle('serial:status', () => ({ connected: serial.ready, port: serial.path, fw: serial.fwVersion, fwApp: fw.bundledVersion(), flashing: serial.flashing, screen: serial.screen }));
 
 // ---------------------------------------------------------------- gravar firmware
 ipcMain.handle('fw:flash', async () => {

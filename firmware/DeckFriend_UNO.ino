@@ -17,15 +17,15 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 10
+#define FW_VERSION 11
 #define BAUD 500000  // 500k. (A 1M, os ~0,7 ms da leitura do touch já bastavam pra transbordar a caixa de 63 bytes.)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
 // o firmware tem uma caixa própria (LBUF) e vai passando os bytes pra ela enquanto desenha.
 // O PC nunca manda mais que CHUNK bytes sem receber "a", então nada transborda.
-#define LBUF 320
+#define LBUF 256
 #define CHUNK 100   // o UNO avisa "a" a cada 100 bytes
-#define WINDOW 3    // e o PC pode ter 3 pedaços a caminho (300 bytes cabem: 63 da serial + 320 daqui)
+#define WINDOW 3    // e o PC pode ter 3 pedaços a caminho (300 bytes cabem: 63 da serial + 256 daqui)
 
 MCUFRIEND_kbv tft;
 
@@ -98,6 +98,7 @@ char line[44];
 uint8_t lineLen = 0;
 
 // recebendo imagem do PC (RLE: [quantidade, cor alta, cor baixa])
+uint16_t tftId = 0;  // controlador da tela (o app mostra qual é)
 uint16_t binLeft = 0;
 bool binFull = false;
 uint8_t binW = 0, binH = 0;
@@ -690,7 +691,7 @@ void handleTouch() {
 //  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
-//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
+//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre,id_tela | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
 // RAM livre (pra diagnóstico: o app mostra no registro)
@@ -722,10 +723,12 @@ void handleLine(char* s) {
       Serial.print(',');
       Serial.print(WINDOW);
       Serial.print(',');
-      Serial.println(freeRam());
+      Serial.print(freeRam());
+      Serial.print(',');
+      Serial.println(tftId, HEX);
       return;
-    case 'K':
-      return;
+    case 'K':  // "estou vivo" do PC: responde como qualquer linha (até o firmware 10 não respondia!)
+      break;
     case 'N': {  // N,paginas_normais,total
       char* tok = strtok(a, ",");
       uint8_t nv = tok ? constrain(atoi(tok), 1, MAX_PAGES) : 1;
@@ -867,6 +870,7 @@ void handleSerial() {
 void setup() {
   Serial.begin(BAUD);
   uint16_t id = tft.readID();
+  tftId = id;
   if (id == 0xD3D3) id = 0x9486;
   tft.begin(id);
   uint8_t r = EEPROM.read(EE_ROT);
