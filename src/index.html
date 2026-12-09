@@ -84,6 +84,19 @@
       </div>
 
       <div class="card">
+        <div class="card-title">Notificações no deck</div>
+        <p class="muted small">Quando chega notificação no Windows (aquela do canto da tela), o deck pisca e mostra na barra de cima. Toque na barra pra dispensar.</p>
+        <label class="check"><input type="checkbox" id="notifOn"> Mostrar notificações no deck</label>
+        <label class="field"><span>De quais apps (vazio = todos)</span><input id="notifApps" placeholder="Discord, WhatsApp" spellcheck="false"></label>
+        <p class="muted small">Se não aparecer nada: confira se o app está mandando notificação pro Windows (no Discord, só chega quando a janela dele não está em foco).</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Touchpad</div>
+        <div class="field"><span>Velocidade do mouse</span><input type="range" id="padSpeed" min="1" max="6" step="1"></div>
+      </div>
+
+      <div class="card">
         <div class="card-title">OBS Studio <span id="obsStatus" class="tag">desligado</span></div>
         <p class="muted small">No OBS: Ferramentas &gt; Configurações do servidor WebSocket &gt; ativar. Copie a senha de lá.</p>
         <label class="check"><input type="checkbox" id="obsEnabled"> Conectar ao OBS</label>

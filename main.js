@@ -2,7 +2,7 @@
 // DeckFriend: processo principal
 // Conversa com o UNO pela serial, executa as ações e guarda a configuração.
 
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, dialog, session, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -33,6 +33,8 @@ function defaultCfg() {
     startHidden: false,
     brightness: 100,
     sleepMin: 0,
+    padSpeed: 3,
+    notif: { enabled: false, apps: 'Discord, WhatsApp' },
     obs: { url: 'ws://127.0.0.1:4455', password: '', enabled: false },
     pages: [
       { buttons: [
@@ -94,10 +96,50 @@ public static class DeckKeys {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   public static uint ForegroundPid() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; }
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
+  public static void Move(int dx, int dy) { mouse_event(1, dx, dy, 0, UIntPtr.Zero); }
+  public static void Click(bool right) { if (right) { mouse_event(8, 0, 0, 0, UIntPtr.Zero); mouse_event(16, 0, 0, 0, UIntPtr.Zero); } else { mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); } }
+  public static void Wheel(int d) { mouse_event(0x800, 0, 0, d, UIntPtr.Zero); }
   static bool Ext(byte k) { return (k >= 0x21 && k <= 0x2E) || k == 0x5B || k == 0x5C || (k >= 0xA6 && k <= 0xB7); }
   public static void Press(byte[] keys) {
     foreach (byte k in keys) keybd_event(k, 0, Ext(k) ? 1u : 0u, UIntPtr.Zero);
     for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, (Ext(keys[i]) ? 1u : 0u) | 2u, UIntPtr.Zero);
+  }
+}
+public static class Sq {
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_open_v2")] public static extern int Open(byte[] f, out IntPtr db, int flags, IntPtr vfs);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_prepare_v2")] public static extern int Prepare(IntPtr db, byte[] sql, int n, out IntPtr st, IntPtr tail);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_step")] public static extern int Step(IntPtr st);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_int64")] public static extern long ColInt(IntPtr st, int i);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")] public static extern int ColBytes(IntPtr st, int i);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_blob")] public static extern IntPtr ColBlob(IntPtr st, int i);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")] public static extern int Finalize(IntPtr st);
+  [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close")] public static extern int Close(IntPtr db);
+  static byte[] Z(string s) { return System.Text.Encoding.UTF8.GetBytes(s + "\0"); }
+  public static string Text(IntPtr st, int i) {
+    IntPtr p = ColBlob(st, i); int n = ColBytes(st, i);
+    if (p == IntPtr.Zero || n <= 0) return "";
+    byte[] b = new byte[n]; Marshal.Copy(p, b, 0, n);
+    return System.Text.Encoding.UTF8.GetString(b);
+  }
+  // lê as notificações novas (Id > last) de uma cópia do banco de notificações do Windows
+  public static string Query(string file, long last) {
+    IntPtr db;
+    if (Open(Z(file), out db, 2, IntPtr.Zero) != 0) return "ERRO abrir";
+    var sb = new System.Text.StringBuilder();
+    try {
+      string sql = last < 0
+        ? "SELECT MAX(Id), '', '' FROM Notification"
+        : "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Id > " + last + " AND n.Type = 'toast' ORDER BY n.Id LIMIT 20";
+      IntPtr st;
+      if (Prepare(db, Z(sql), -1, out st, IntPtr.Zero) != 0) return "ERRO consulta";
+      while (Step(st) == 100) {
+        string row = ColInt(st, 0) + "\t" + Text(st, 1) + "\t" + Text(st, 2);
+        sb.Append(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(row))).Append(" ");
+      }
+      Finalize(st);
+    } finally { Close(db); }
+    return sb.ToString();
   }
 }
 '@
@@ -133,6 +175,24 @@ while ($true) {
       $n = ''
       try { $n = (Get-Process -Id ([DeckKeys]::ForegroundPid())).ProcessName } catch { }
       [Console]::Out.WriteLine('FG ' + $n)
+    } elseif ($l.StartsWith('MM ')) {
+      $d = $l.Substring(3).Split(',')
+      [DeckKeys]::Move([int]$d[0], [int]$d[1])
+    } elseif ($l -eq 'MCL') { [DeckKeys]::Click($false)
+    } elseif ($l -eq 'MCR') { [DeckKeys]::Click($true)
+    } elseif ($l.StartsWith('MW ')) { [DeckKeys]::Wheel([int]$l.Substring(3))
+    } elseif ($l.StartsWith('N ')) {
+      $out = ''
+      try {
+        $src = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Notifications'
+        $tmp = Join-Path $env:TEMP 'deckfriend_wpn'
+        [void](New-Item -ItemType Directory -Force -Path $tmp)
+        Copy-Item -Force (Join-Path $src 'wpndatabase.db') (Join-Path $tmp 'w.db')
+        if (Test-Path (Join-Path $src 'wpndatabase.db-wal')) { Copy-Item -Force (Join-Path $src 'wpndatabase.db-wal') (Join-Path $tmp 'w.db-wal') } else { Remove-Item -ErrorAction SilentlyContinue (Join-Path $tmp 'w.db-wal') }
+        Remove-Item -ErrorAction SilentlyContinue (Join-Path $tmp 'w.db-shm')
+        $out = [Sq]::Query((Join-Path $tmp 'w.db'), [long]$l.Substring(2))
+      } catch { $out = 'ERRO ' + $_.Exception.Message }
+      [Console]::Out.WriteLine('NOTIFS ' + $out)
     } elseif ($l -eq 'M') {
       [Console]::Out.WriteLine((Get-Music))
     } elseif ($l -eq 'L') {
@@ -162,6 +222,7 @@ function keyHelper() {
       if (s.startsWith('ERRO')) log('Teclado: ' + s, 'err');
       else if (s.startsWith('FG ')) resolveAsk('FG', s.slice(3).trim());
       else if (s.startsWith('APPS ')) resolveAsk('APPS', s.slice(5).split('|').filter(Boolean));
+      else if (s.startsWith('NOTIFS')) resolveAsk('NOTIFS', s.slice(6).trim());
       else if (s.startsWith('MUSIC')) {
         let m = null;
         try {
@@ -197,11 +258,11 @@ function parseCombo(str) {
   return out;
 }
 // perguntas ao PowerShell (programa em foco, janelas abertas)
-const asks = { FG: [], APPS: [], MUSIC: [] };
+const asks = { FG: [], APPS: [], MUSIC: [], NOTIFS: [] };
 function resolveAsk(kind, val) { const list = asks[kind]; asks[kind] = []; list.forEach(r => r(val)); }
 function ask(kind, cmd) {
   const p = keyHelper();
-  const empty = kind === 'APPS' ? [] : kind === 'MUSIC' ? null : '';
+  const empty = kind === 'APPS' ? [] : kind === 'MUSIC' ? null : kind === 'NOTIFS' ? 'ERRO tempo' : '';
   if (!p) return Promise.resolve(empty);
   return new Promise(res => {
     asks[kind].push(res);
@@ -261,6 +322,14 @@ async function doAction(a) {
       break;
     }
     case 'tela': if (serial.ready) queueLine('Q'); break;
+    case 'touchpad':
+      if (!serial.ready) break;
+      if (process.platform !== 'win32') throw new Error('O touchpad por enquanto só funciona no Windows');
+      stopAnims();
+      serial.queue = serial.queue.filter(it => !it.img || it.img === serial.imgActive);
+      serial.padMode = true;
+      queueLine('J,1');
+      break;
     case 'esperar': await sleep(Math.max(0, Math.min(60000, Number(a.ms) || 0))); break;
     case 'obs': send('obs:do', a); await sleep(120); break;
     case 'macro': {
@@ -534,10 +603,11 @@ function decodeRle(buf, n) {
   return out;
 }
 ipcMain.handle('live:frame', (e, { ci, s, w, h, rle }) => {
-  if (!serial.ready || serial.sleeping || serial.flashing) return false;
+  if (!serial.ready || serial.sleeping || serial.flashing || serial.padMode) return false;
   const di = deckPageOf(ci);
   if (di < 0 || di !== serial.deckPage) return false;
   const gi = di * PER_PAGE + s;
+  if (imgPending(gi)) return false; // o quadro anterior ainda está indo: descarta este (a interface manda de novo)
   const cur = decodeRle(Buffer.from(rle, 'base64'), w * h);
   const prev = liveShown.get(gi);
   const r = encodeFrame(cur, prev && prev.length === cur.length ? prev : null, 0);
@@ -688,6 +758,7 @@ function onLine(raw) {
   if (l.startsWith('W,')) { sendImages(Number(l.slice(2))); return; }
   if (l === 'R') { // reiniciou: precisa mandar a configuração de novo
     serial.needConfig = true;
+    serial.padMode = false;
     if (serial.port) setTimeout(() => serial.port && serial.port.write('H\n'), 300);
     return;
   }
@@ -720,12 +791,96 @@ function onLine(raw) {
     return;
   }
   if (l === 'Z,1') { serial.sleeping = true; stopAnims(); return; } // a tela apagou
+  if (l.startsWith('T,')) { const [x, y] = l.slice(2).split(',').map(Number); padMove(x, y); return; }
+  if (l === 'U') { padUp(); return; }
+  if (l === 'J,0') { serial.padMode = false; pad.down = false; log('Saiu do touchpad'); return; } // o deck já redesenha e pede as imagens (W)
   if (l.startsWith('O,')) { // girou pela própria tela
     const r = Number(l.slice(2)) & 3;
     if (cfg.rotation !== r) { cfg.rotation = r; saveCfg(); send('rotation', r); }
     return;
   }
 }
+
+// ---------------------------------------------------------------- touchpad
+// O UNO manda a posição do dedo (T,x,y) e U ao soltar. Aqui vira movimento de mouse, clique e rolagem.
+const pad = { down: false, t0: 0, x0: 0, y0: 0, lx: 0, ly: 0, fx: 0, fy: 0, moved: 0, scroll: false, acc: 0 };
+const deckW = () => (((cfg.rotation | 0) & 1) ? 320 : 240);
+function padMove(x, y) {
+  if (!pad.down) {
+    Object.assign(pad, { down: true, t0: Date.now(), x0: x, y0: y, lx: x, ly: y, fx: x, fy: y, moved: 0, acc: 0, scroll: x > deckW() - 44 });
+    return;
+  }
+  // suaviza (o touch resistivo treme um pouco)
+  pad.fx += (x - pad.fx) * 0.6;
+  pad.fy += (y - pad.fy) * 0.6;
+  const dx = pad.fx - pad.lx, dy = pad.fy - pad.ly;
+  pad.lx = pad.fx;
+  pad.ly = pad.fy;
+  pad.moved += Math.abs(dx) + Math.abs(dy);
+  if (pad.scroll) {
+    pad.acc += dy;
+    const steps = Math.trunc(pad.acc / 6);
+    if (steps) { pad.acc -= steps * 6; mouseCmd('MW ' + (-steps * 60)); }
+    return;
+  }
+  const sp = Math.max(1, Math.min(6, cfg.padSpeed || 3));
+  const accel = 1 + Math.min(2, Math.hypot(dx, dy) / 6); // mexeu rápido, vai mais longe
+  const mx = Math.round(dx * sp * accel), my = Math.round(dy * sp * accel);
+  if (mx || my) mouseCmd(`MM ${mx},${my}`);
+}
+function padUp() {
+  if (!pad.down) return;
+  pad.down = false;
+  const dt = Date.now() - pad.t0;
+  if (pad.scroll || pad.moved > 8) return;
+  mouseCmd(dt > 550 ? 'MCR' : 'MCL'); // toque rápido = clique; segurar = clique direito
+}
+function mouseCmd(c) { const p = keyHelper(); if (p) p.stdin.write(c + '\n'); }
+
+// ---------------------------------------------------------------- notificações no deck
+// O Windows guarda as notificações que aparecem no canto da tela num banco SQLite. O app lê
+// uma cópia dele de 3 em 3 segundos e manda pro deck as dos apps escolhidos.
+const notifState = { last: -1, busy: false, warned: false };
+function xmlText(x) {
+  return String(x || '').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+}
+function parseToast(payload) {
+  const texts = [...String(payload).matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)].map(m => xmlText(m[1])).filter(Boolean);
+  return { title: texts[0] || '', body: texts.slice(1).join(' ') };
+}
+function appLabel(primaryId) {
+  const p = String(primaryId).toLowerCase();
+  if (p.includes('discord')) return 'Discord';
+  if (p.includes('whatsapp')) return 'WhatsApp';
+  if (p.includes('telegram')) return 'Telegram';
+  if (p.includes('outlook') || p.includes('mail')) return 'E-mail';
+  const seg = String(primaryId).split(/[!.\\/_]/).filter(Boolean);
+  return seg[seg.length - 1] || 'App';
+}
+setInterval(async () => {
+  if (!cfg || !cfg.notif || !cfg.notif.enabled || process.platform !== 'win32' || notifState.busy) return;
+  notifState.busy = true;
+  try {
+    const out = await ask('NOTIFS', 'N ' + notifState.last);
+    if (!out || out.startsWith('ERRO')) {
+      if (!notifState.warned) { log('Notificações: não consegui ler as notificações do Windows (' + (out || 'sem resposta') + ')', 'err'); notifState.warned = true; }
+      return;
+    }
+    const rows = out.split(' ').filter(Boolean).map(b => Buffer.from(b, 'base64').toString('utf8').split('\t'));
+    if (notifState.last < 0) { notifState.last = Number(rows[0] && rows[0][0]) || 0; return; } // primeira vez: só marca onde está
+    const wanted = String(cfg.notif.apps || '').toLowerCase().split(/[,;]/).map(x => x.trim()).filter(Boolean);
+    for (const [id, primaryId, payload] of rows) {
+      notifState.last = Math.max(notifState.last, Number(id) || 0);
+      const app = appLabel(primaryId);
+      if (wanted.length && !wanted.some(w => String(primaryId).toLowerCase().includes(w) || app.toLowerCase().includes(w))) continue;
+      const t = parseToast(payload);
+      const text = [app, t.title, t.body].filter(Boolean).join(': ');
+      log('🔔 ' + text);
+      send('notif', { app, title: t.title, body: t.body });
+      if (serial.ready) queueLine('V,' + ascii(text).slice(0, 53));
+    }
+  } finally { notifState.busy = false; }
+}, 3000);
 
 setInterval(() => {
   if (serial.flashing) return;
@@ -776,6 +931,8 @@ ipcMain.handle('cfg:set', (e, c) => {
   if (serial.ready) sendConfig();
   return true;
 });
+// o navegador só deixa capturar som depois de um "gesto" do usuário; o processo principal pode dar esse gesto
+ipcMain.handle('viz:start', () => win && win.webContents.executeJavaScript('window.__startViz && window.__startViz()', true));
 ipcMain.handle('apps:foreground', () => foregroundApp());
 ipcMain.handle('apps:open', () => openApps());
 ipcMain.handle('ports:list', async () => (await SerialPort.list()).map(p => ({ path: p.path, name: p.friendlyName || p.manufacturer || '', vid: p.vendorId })));
@@ -893,6 +1050,10 @@ else {
   app.whenReady().then(() => {
     loadCfg();
     const hidden = process.argv.includes('--hidden') || cfg.startHidden;
+    // visualizador: deixa a interface capturar o som que está saindo do PC (loopback)
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      desktopCapturer.getSources({ types: ['screen'] }).then(src => callback({ video: src[0], audio: 'loopback' })).catch(() => callback({}));
+    });
     createWindow(hidden);
     createTray();
     connect();

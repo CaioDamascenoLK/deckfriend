@@ -1,4 +1,4 @@
-# DeckFriend v0.6
+# DeckFriend v0.7
 
 Stream Deck caseiro: Arduino UNO + shield TFT 2.4" touch + um app no PC.
 
@@ -42,6 +42,16 @@ No editor, **"Botão vivo"** transforma o botão num mostrador que atualiza sozi
 - **Dado de RPG** (d4 a d100): tocar rola o dado, com animação.
 
 O nome do botão aparece pequeno em cima. Só o que muda vai pro deck.
+
+### Visualizador de música
+Botão vivo **"Visualizador de música"**: escuta o som que está saindo do PC (qualquer programa) e desenha 8 barrinhas pulando. Na primeira vez o Windows pode pedir permissão.
+
+### Modo touchpad
+Ação **"Modo touchpad"**: a tela inteira vira touchpad. Arraste pra mexer o mouse, toque rápido = clique, segurar = clique direito, faixa da direita = rolar. **"sair"** no canto de cima volta pros botões. A velocidade fica em Configurações.
+(O touch desse shield é resistivo: sente um dedo por vez, por isso a rolagem é pela faixa.)
+
+### Notificações no deck
+Em Configurações, **"Mostrar notificações no deck"**: quando chega notificação no Windows (Discord, WhatsApp, e-mail...), a barra de cima pisca e mostra quem mandou. Toque na barra pra dispensar. Dá pra escolher de quais apps.
 
 ### Pastas
 **+ pasta** cria uma pasta (até 8 páginas + pastas no total). Um botão com a ação **"Abrir pasta"** entra nela; no deck, a seta da esquerda vira **"voltar"**.

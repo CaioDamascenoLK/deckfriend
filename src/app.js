@@ -219,7 +219,7 @@
 
   // ---------------------------------------------------------- botões vivos
   // Relógio, CPU, RAM, música e dado: desenhados aqui num canvas e mandados pro deck como imagem.
-  const LIVE_TYPES = [['', 'Não (botão normal)'], ['relogio', 'Relógio'], ['cpu', 'Uso da CPU'], ['ram', 'Uso da RAM'], ['musica', 'Música tocando (Windows)'], ['dado', 'Dado de RPG']];
+  const LIVE_TYPES = [['', 'Não (botão normal)'], ['relogio', 'Relógio'], ['cpu', 'Uso da CPU'], ['ram', 'Uso da RAM'], ['musica', 'Música tocando (Windows)'], ['visualizador', 'Visualizador de música'], ['dado', 'Dado de RPG']];
   const DICE = [4, 6, 8, 10, 12, 20, 100];
   const isLive = b => !!(b && b.live && b.live.type);
   const liveState = { data: { cpu: 0, ram: 0, music: null }, dice: new Map(), lastKey: new Map(), deckCi: null };
@@ -271,6 +271,23 @@
     const fg = fgFor(b.color);
     g.fillStyle = b.color;
     g.fillRect(0, 0, W, H);
+    if (b.live.type === 'visualizador') { // 8 barras + pico; alturas em degraus de 4 px (comprime muito melhor)
+      const N = 8, gap = 3, x0 = 8, top = b.label ? 24 : 10, bottom = H - 10;
+      const bw = Math.floor((W - x0 * 2 - gap * (N - 1)) / N);
+      const area = bottom - top;
+      if (b.label) { g.fillStyle = fg; g.globalAlpha = 0.8; fitText(g, b.label, W - 12, 12, '600'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(b.label, W / 2, 12); g.globalAlpha = 1; }
+      const key = [];
+      for (let i = 0; i < N; i++) {
+        const h = Math.round((viz.bands[i] || 0) * area / 4) * 4;
+        const ph = Math.round((viz.peaks[i] || 0) * area / 4) * 4;
+        const x = x0 + i * (bw + gap);
+        g.fillStyle = fg;
+        g.fillRect(x, bottom - h, bw, h);
+        if (ph > h + 3) { g.globalAlpha = 0.6; g.fillRect(x, bottom - ph - 2, bw, 2); g.globalAlpha = 1; }
+        key.push(h, ph);
+      }
+      return { c, W, H, key: key.join(',') + b.color + W + (b.label || '') };
+    }
     g.fillStyle = fg;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -312,15 +329,92 @@
     const ci = liveState.deckCi;
     if (ci == null || !connected || !cfg.pages[ci]) return;
     for (const [s, b] of cfg.pages[ci].buttons.entries()) {
-      if (!isLive(b)) continue;
+      if (!isLive(b) || b.live.type === 'visualizador') continue;
       const k = ci + ':' + s;
       const r = drawLiveCanvas(b, ci, s);
       if (!force && liveState.lastKey.get(k) === r.key) continue;
       liveState.lastKey.set(k, r.key);
-      await deck.liveFrame({ ci, s, w: r.W, h: r.H, rle: canvasRle(r.c, r.W, r.H) });
+      const ok = await deck.liveFrame({ ci, s, w: r.W, h: r.H, rle: canvasRle(r.c, r.W, r.H) });
+      if (!ok) liveState.lastKey.delete(k); // descartado (deck ocupado): tenta de novo na próxima
     }
   }
   setInterval(() => { updateLive(false); if (cfg.pages[page] && cfg.pages[page].buttons.some(isLive)) renderDevice(); }, 1000);
+  // visualizador: captura o som que está saindo do PC e calcula 8 faixas de frequência
+  const viz = { stream: null, ctx: null, an: null, data: null, bands: new Array(8).fill(0), peaks: new Array(8).fill(0), starting: false, idleSince: 0, failed: false };
+  window.__startViz = async () => {
+    if (viz.stream || viz.starting) return;
+    viz.starting = true;
+    try {
+      const st = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      st.getVideoTracks().forEach(t => t.stop()); // só o som interessa
+      if (!st.getAudioTracks().length) throw new Error('o Windows não liberou o som');
+      viz.stream = st;
+      viz.ctx = new AudioContext();
+      const src = viz.ctx.createMediaStreamSource(new MediaStream(st.getAudioTracks()));
+      viz.an = viz.ctx.createAnalyser();
+      viz.an.fftSize = 1024;
+      viz.an.smoothingTimeConstant = 0.65;
+      src.connect(viz.an);
+      viz.data = new Uint8Array(viz.an.frequencyBinCount);
+      viz.failed = false;
+    } catch (e) {
+      if (!viz.failed) toast('Visualizador: não consegui capturar o som do PC (' + (e.message || e) + ')', 'err');
+      viz.failed = true;
+    } finally { viz.starting = false; }
+  };
+  function stopViz() {
+    if (viz.stream) viz.stream.getTracks().forEach(t => t.stop());
+    if (viz.ctx) viz.ctx.close();
+    viz.stream = viz.ctx = viz.an = null;
+    viz.bands.fill(0);
+    viz.peaks.fill(0);
+  }
+  function vizBands() {
+    if (!viz.an) return;
+    viz.an.getByteFrequencyData(viz.data);
+    const ny = viz.ctx.sampleRate / 2, n = viz.data.length;
+    const edges = [40, 90, 180, 350, 700, 1400, 2800, 5600, 12000];
+    for (let b = 0; b < 8; b++) {
+      const i0 = Math.max(1, Math.floor(edges[b] / ny * n)), i1 = Math.max(i0 + 1, Math.floor(edges[b + 1] / ny * n));
+      let m = 0;
+      for (let i = i0; i < i1 && i < n; i++) m = Math.max(m, viz.data[i]);
+      const v = Math.min(1, Math.max(0, (m - 60) / 170)); // corta o chiado de fundo
+      viz.bands[b] = v;
+      viz.peaks[b] = Math.max(v, viz.peaks[b] - 0.025);
+    }
+  }
+  let vizBusy = false;
+  setInterval(async () => {
+    const ci = liveState.deckCi;
+    const onDeck = connected && ci != null && cfg.pages[ci] && cfg.pages[ci].buttons.some(b => isLive(b) && b.live.type === 'visualizador');
+    const inApp = cfg.pages[page] && cfg.pages[page].buttons.some(b => isLive(b) && b.live.type === 'visualizador');
+    if (!onDeck && !inApp) {
+      if (viz.stream && Date.now() - viz.idleSince > 5000) stopViz();
+      return;
+    }
+    viz.idleSince = Date.now();
+    if (!viz.stream && !viz.starting && !viz.failed && Date.now() - (viz.askedAt || 0) > 4000) { viz.askedAt = Date.now(); deck.vizStart(); }
+    vizBands();
+    // prévia no app
+    document.querySelectorAll('img[data-viz]').forEach(img => {
+      const [pci, ps] = img.dataset.viz.split(':').map(Number);
+      const b = cfg.pages[pci] && cfg.pages[pci].buttons[ps];
+      if (b && isLive(b)) img.src = drawLiveCanvas(b, pci, ps).c.toDataURL();
+    });
+    if (!onDeck || vizBusy) return;
+    vizBusy = true;
+    try {
+      for (const [s2, b] of cfg.pages[ci].buttons.entries()) {
+        if (!isLive(b) || b.live.type !== 'visualizador') continue;
+        const k = ci + ':' + s2;
+        const r = drawLiveCanvas(b, ci, s2);
+        if (liveState.lastKey.get(k) === r.key) continue;
+        const ok = await deck.liveFrame({ ci, s: s2, w: r.W, h: r.H, rle: canvasRle(r.c, r.W, r.H) });
+        if (ok) liveState.lastKey.set(k, r.key);
+      }
+    } finally { vizBusy = false; }
+  }, 50);
+
   deck.onLiveData(d => { liveState.data = Object.assign(liveState.data, d); });
   deck.onLiveRefresh(ci => { liveState.deckCi = ci; liveState.lastKey.clear(); updateLive(true); });
   deck.onLiveRoll(async ({ ci, s, value, sides }) => {
@@ -468,7 +562,7 @@
         cell.style.color = fg;
         cell.style.setProperty('--bg', b.color);
         const label = ascii(b.label).slice(0, 11);
-        if (isLive(b)) cell.innerHTML = `<img class="full" src="${drawLiveCanvas(b, page, s).c.toDataURL()}" alt="">`;
+        if (isLive(b)) cell.innerHTML = `<img class="full" ${b.live.type === 'visualizador' ? `data-viz="${page}:${s}"` : ''} src="${drawLiveCanvas(b, page, s).c.toDataURL()}" alt="">`;
         else if (b.imgSrc && b.imgMode === 'full') cell.innerHTML = fullHtml(b, fg);
         else cell.innerHTML = iconHtml(b, fg) + (label ? `<div class="lbl${label.length > 7 ? ' small' : ''}">${esc(label)}</div>` : '');
       }
@@ -513,7 +607,7 @@
   const ACTIONS = [
     ['nada', 'Nada'], ['midia', 'Mídia e volume'], ['atalho', 'Atalho de teclado'], ['texto', 'Digitar um texto'],
     ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'],
-    ['pagina', 'Ir para página'], ['pasta', 'Abrir pasta'], ['macro', 'Macro (várias ações em sequência)'], ['tela', 'Apagar / acender a tela']
+    ['pagina', 'Ir para página'], ['pasta', 'Abrir pasta'], ['macro', 'Macro (várias ações em sequência)'], ['tela', 'Apagar / acender a tela'], ['touchpad', 'Modo touchpad (a tela vira mouse)']
   ];
   const STEP_TYPES = ACTIONS.filter(([v]) => !['nada', 'macro'].includes(v)).concat([['esperar', 'Esperar um tempo']]);
   function newAction(v) {
@@ -632,6 +726,7 @@
         ed.append(field('Pasta', select(folders().map(([i, p]) => [String(i), p.name || 'Pasta']), String(a.folder), v => { a.folder = Number(v); save(); })));
       }
     }
+    if (a.type === 'touchpad') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'A tela inteira vira touchpad: arraste pra mexer o mouse, toque rápido = clique, segurar = clique direito, faixa da direita = rolar. "sair" no canto de cima volta pros botões.' }));
     if (a.type === 'tela') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Apaga a tela do deck na hora. Toque em qualquer lugar pra acender de novo.' }));
     if (a.type === 'esperar') ed.append(field('Esperar (milissegundos)', input(a.ms, v => { a.ms = Math.max(0, Number(v) || 0); save(); }, { type: 'number', min: 0, step: 100 }), '1000 = 1 segundo'));
     if (a.type === 'macro' && !inStep) {
@@ -697,6 +792,7 @@
     ed.append(field('Botão vivo (mostra informação na tela)', liveSel));
     if (isLive(b)) {
       if (b.live.type === 'dado') ed.append(field('Dado', select(DICE.map(n => [String(n), 'd' + n]), String(b.live.sides || 20), v => { b.live.sides = Number(v); changed(); }), 'Tocar no botão rola o dado (no lugar da ação).'));
+      if (b.live.type === 'visualizador') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Escuta o som que está saindo do PC (qualquer programa) e desenha as barrinhas. Na primeira vez o Windows pode pedir permissão.' }));
       if (b.live.type === 'musica') ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Mostra o que está tocando no Windows (Spotify, YouTube, etc). Dica: deixe a ação como Play/Pause.' }));
       ed.append(Object.assign(document.createElement('div'), { className: 'muted small', textContent: 'O nome do botão (se tiver) aparece pequeno em cima. Atualiza sozinho uma vez por segundo.' }));
     }
@@ -787,7 +883,7 @@
       actionFields(ed, a, changed, b);
     }
 
-    if (!['obs', 'nada', 'pagina', 'pasta', 'macro', 'tela'].includes(a.type)) {
+    if (!['obs', 'nada', 'pagina', 'pasta', 'macro', 'tela', 'touchpad'].includes(a.type)) {
       const rl = document.createElement('label');
       rl.className = 'check';
       const rc = document.createElement('input');
@@ -797,7 +893,7 @@
       rl.append(rc, ' Segurar repete (bom pra volume: segura e vai baixando)');
       ed.append(rl);
     }
-    if (!['obs', 'nada', 'pagina', 'pasta', 'tela'].includes(a.type) && !b.repeat) {
+    if (!['obs', 'nada', 'pagina', 'pasta', 'tela', 'touchpad'].includes(a.type) && !b.repeat) {
       const lbl = document.createElement('label');
       lbl.className = 'check';
       const cb = document.createElement('input');
@@ -845,6 +941,10 @@
     $('#brightness').value = cfg.brightness || 100;
     $('#brightVal').textContent = (cfg.brightness || 100) + '%';
     $('#sleepMin').value = String(cfg.sleepMin || 0);
+    cfg.notif = cfg.notif || { enabled: false, apps: 'Discord, WhatsApp' };
+    $('#notifOn').checked = !!cfg.notif.enabled;
+    $('#notifApps').value = cfg.notif.apps || '';
+    $('#padSpeed').value = cfg.padSpeed || 3;
   }
   $('#rotation').onchange = e => { cfg.rotation = Number(e.target.value); save(); renderDevice(); };
   $('#barMode').onchange = e => { cfg.barMode = e.target.value; save(); renderSettings(); renderDevice(); };
@@ -856,6 +956,10 @@
   $('#brightness').oninput = e => { cfg.brightness = Number(e.target.value); $('#brightVal').textContent = e.target.value + '%'; renderDevice(); };
   $('#brightness').onchange = () => save();
   $('#sleepMin').onchange = e => { cfg.sleepMin = Number(e.target.value); save(); };
+  $('#notifOn').onchange = e => { cfg.notif.enabled = e.target.checked; save(); if (e.target.checked && !isWin) toast('Notificações no deck só funcionam no Windows', 'err'); };
+  $('#notifApps').onchange = e => { cfg.notif.apps = e.target.value; save(); };
+  $('#padSpeed').onchange = e => { cfg.padSpeed = Number(e.target.value); save(); };
+  deck.onNotif(n => toast(`🔔 ${n.app}: ${n.title}${n.body ? ' · ' + n.body : ''}`));
   $('#login').checked = await deck.loginGet();
   $('#login').onchange = e => deck.loginSet(e.target.checked);
   $('#fwSave').onclick = async () => { if (await deck.saveFirmware()) toast('Firmware salvo!'); };

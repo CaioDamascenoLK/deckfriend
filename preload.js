@@ -36,5 +36,7 @@ contextBridge.exposeInMainWorld('deck', {
   onLiveData: on('live:data'),
   onLiveRefresh: on('live:refresh'),
   onLiveRoll: on('live:roll'),
-  onAnimStats: on('anim:stats')
+  onAnimStats: on('anim:stats'),
+  vizStart: () => inv('viz:start'),
+  onNotif: on('notif')
 });

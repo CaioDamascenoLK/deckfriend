@@ -17,7 +17,7 @@
 #include <EEPROM.h>
 
 // Versão do firmware. O app compara com a dele e oferece atualizar o deck sozinho.
-#define FW_VERSION 11
+#define FW_VERSION 12
 #define BAUD 500000  // 500k. (A 1M, os ~0,7 ms da leitura do touch já bastavam pra transbordar a caixa de 63 bytes.)
 
 // A caixa de entrada da serial do UNO tem só 64 bytes. Pra receber imagem em pedaços grandes,
@@ -82,6 +82,17 @@ uint8_t parentPage = 0; // de onde a pasta foi aberta
 uint8_t bright = 100;   // brilho por software (%)
 uint8_t sleepMin = 0;   // minutos sem toque até apagar (0 = nunca)
 bool sleeping = false;
+
+// modo touchpad: a tela vira um touchpad pro mouse do PC (J,1 entra / J,0 sai)
+bool padMode = false;
+unsigned long padLastSend = 0;
+#define PAD_STRIP 44   // faixa da direita: rolar
+
+// faixa de notificação (V,texto): pisca e some sozinha
+char notif[54] = "";
+unsigned long notifUntil = 0;
+unsigned long notifBlinkAt = 0;
+uint8_t notifBlink = 0;
 unsigned long lastActivity = 0;
 uint8_t lit[MAX_BTN / 8];
 char msg[24] = "";
@@ -446,8 +457,41 @@ bool inFolder() { return page >= nav; }
 bool showLeft() { return inFolder() || nav > 1; }
 bool showRight() { return !inFolder() && nav > 1; }
 
+void drawBanner(bool hi) {
+  int W = tft.width();
+  tft.fillRect(0, 0, W, BAR_H, hi ? px(C_ACCENT) : px(C_BAR));
+  tft.setTextSize(1);
+  tft.setTextColor(hi ? 0x0000 : px(0xFFFF));
+  int tw = strlen(notif) * 6;
+  tft.setCursor(tw < W - 8 ? (W - tw) / 2 : 4, BAR_H / 2 - 3);
+  tft.print(notif);
+}
+
+void drawPadScreen() {
+  int W = tft.width(), H = tft.height();
+  tft.fillScreen(C_BG);
+  tft.fillRect(0, 0, W, BAR_H, px(C_BAR));
+  tft.setTextSize(1);
+  tft.setTextColor(px(0xFFFF));
+  tft.fillTriangle(16, BAR_H / 2, 26, BAR_H / 2 - 7, 26, BAR_H / 2 + 7, px(0xFFFF));
+  tft.setCursor(32, BAR_H / 2 - 3);
+  tft.print(F("sair"));
+  tft.setCursor(W / 2 - 24, BAR_H / 2 - 3);
+  tft.print(F("Touchpad"));
+  tft.drawRoundRect(4, BAR_H + 4, W - PAD_STRIP - 12, H - BAR_H - 8, 10, px(C_MUTED));
+  tft.drawRoundRect(W - PAD_STRIP, BAR_H + 4, PAD_STRIP - 4, H - BAR_H - 8, 10, px(C_MUTED));
+  int sx = W - PAD_STRIP / 2 - 2, my = (BAR_H + H) / 2;
+  tft.fillTriangle(sx, my - 30, sx - 7, my - 20, sx + 7, my - 20, px(C_MUTED));
+  tft.fillTriangle(sx, my + 30, sx - 7, my + 20, sx + 7, my + 20, px(C_MUTED));
+  tft.setTextColor(px(C_MUTED));
+  tft.setCursor(14, H - 18);
+  tft.print(F("toque = clique  |  segurar = direito"));
+}
+
 void drawBar() {
   if (sleeping) return;
+  if (padMode) return;
+  if (notif[0]) { drawBanner(false); return; }
   int W = tft.width();
   tft.fillRect(0, 0, W, BAR_H, px(C_BAR));
   tft.setTextSize(1);
@@ -473,7 +517,7 @@ void drawBar() {
 }
 
 void drawPage() {
-  if (sleeping) return;
+  if (sleeping || padMode) return;
   tft.fillRect(0, BAR_H, tft.width(), tft.height() - BAR_H, C_BG);
   drawBar();
   for (uint8_t s = 0; s < PER_PAGE; s++) drawButton(s);
@@ -493,7 +537,7 @@ void startImage(uint8_t gi, uint8_t w, uint8_t h, uint16_t len, uint8_t mode) {
   tripN = 0;
   chunkN = 0;
   binGi = gi;
-  binShow = !sleeping && (gi < MAX_BTN) && (gi / PER_PAGE == page) && w && h;
+  binShow = !sleeping && !padMode && (gi < MAX_BTN) && (gi / PER_PAGE == page) && w && h;
   if (binShow) {
     uint16_t c;
     uint8_t ic;
@@ -631,10 +675,40 @@ void sendPress(uint8_t s) {
   Serial.println(page * PER_PAGE + s);
 }
 
+// touchpad: manda T,x,y (até 50 vezes por segundo) enquanto o dedo está na tela e U ao soltar
+bool padExit = false;
+void handlePad(bool t, int x, int y, unsigned long now) {
+  if (t) {
+    lastTouch = now;
+    if (!touching) {
+      touching = true;
+      padExit = (y < BAR_H + 4 && x < 80);
+      lastActivity = now;
+    }
+    if (!padExit && now - padLastSend >= 20) {
+      padLastSend = now;
+      Serial.print(F("T,"));
+      Serial.print(x);
+      Serial.print(',');
+      Serial.println(y);
+    }
+  } else if (touching && now - lastTouch > 70) {
+    touching = false;
+    if (padExit) {
+      padExit = false;
+      padMode = false;
+      Serial.println(F("J,0"));
+      tft.fillScreen(C_BG);
+      drawPage();
+    } else Serial.println('U');
+  }
+}
+
 void handleTouch() {
   int x, y;
   bool t = readTouch(x, y);
   unsigned long now = millis();
+  if (padMode) { handlePad(t, x, y, now); return; }
   if (t) {
     lastTouch = now;
     // segurando um botão de repetir: manda de novo a cada 120 ms
@@ -683,15 +757,16 @@ void handleTouch() {
       if (inFolder()) goPage(parentPage);
       else if (page > 0) goPage(page - 1);
     } else if (s == 101 && page < nav - 1) goPage(page + 1);
+    else if (s == 102 && notif[0] && !holdDone) { notif[0] = 0; drawBar(); }  // tocou na notificação: some
   }
 }
 
 // =====================================================================
 //  Serial (protocolo com o app do PC)
-//  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
+//  PC -> UNO:  H | K | N,normais,total | L,brilho | Z,minutos | Q (apagar/acender) | J,0/1 touchpad | V,notificacao | B,i,cor565hex,icone,flags,texto | D | S,i,0/1 | M,texto | G,pag | O,rot
 //              X,i,w,h,bytes,modo + imagem RLE em binário (ícone 255 = imagem do PC)
 //              RLE: [qtd,cor alta,cor baixa]; qtd 0 = pular (cor alta/baixa = quantos pixels)
-//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre,id_tela | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
+//  UNO -> PC:  R (ligou) | DECK,1,6,8,versao,pedaco,janela,ram_livre,id_tela | T,x,y / U (touchpad) | J,0 (saiu) | Z,1 (apagou) | A (ok) | a (manda mais um pedaço) | P,i (apertou)
 //              G,pag (mudou página) | O,rot (girou) | W,pag (quer as imagens da página)
 // =====================================================================
 // RAM livre (pra diagnóstico: o app mostra no registro)
@@ -755,6 +830,24 @@ void handleLine(char* s) {
       sleepMin = atoi(a);
       EEPROM.update(EE_SLEEP, sleepMin);
       lastActivity = millis();
+      break;
+    case 'J':  // touchpad: J,1 entra, J,0 sai
+      if (atoi(a)) {
+        if (!padMode) { padMode = true; if (sleeping) { sleeping = false; } drawPadScreen(); }
+      } else if (padMode) {
+        padMode = false;
+        tft.fillScreen(C_BG);
+        drawPage();
+      }
+      break;
+    case 'V':  // notificação
+      strncpy(notif, a, sizeof(notif) - 1);
+      notif[sizeof(notif) - 1] = 0;
+      if (sleeping) wake();
+      notifUntil = millis() + 7000;
+      notifBlink = 6;
+      notifBlinkAt = millis();
+      if (!padMode) drawBanner(true);
       break;
     case 'Q':  // apagar / acender agora
       if (sleeping) wake();
@@ -897,8 +990,17 @@ void loop() {
     runDeferred();
   }
   handleTouch();
-  if (!sleeping && sleepMin && millis() - lastActivity > sleepMin * 60000UL) goSleep();
-  if (online && !binLeft && millis() - lastKeep > 5000) {
+  if (notif[0] && !binLeft && !padMode && !sleeping) {
+    unsigned long now = millis();
+    if (notifBlink && now - notifBlinkAt >= 180) {  // pisca algumas vezes quando chega
+      notifBlinkAt = now;
+      notifBlink--;
+      drawBanner(notifBlink & 1);
+    }
+    if (now > notifUntil) { notif[0] = 0; drawBar(); }
+  }
+  if (!sleeping && !padMode && sleepMin && millis() - lastActivity > sleepMin * 60000UL) goSleep();
+  if (online && !binLeft && !padMode && millis() - lastKeep > 5000) {
     online = false;
     msg[0] = 0;
     drawBar();
