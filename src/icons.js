@@ -23,7 +23,8 @@ window.DECK_ICONS = [
   [19, 'Chat', '<rect x="1" y="4" width="30" height="19" rx="5"/><path d="M9 22v7l7-7z"/>'],
   [20, 'Terminal', '<rect x="1" y="5" width="30" height="23" stroke="currentColor" stroke-width="2" fill="none"/><path d="M6 11l5 5-5 5" stroke="currentColor" stroke-width="2.4" fill="none"/><rect x="15" y="20" width="9" height="2"/>'],
   [21, 'Câmera / print', '<rect x="1" y="7" width="21" height="18" rx="3"/><path d="M23 16l8-8v16z"/>'],
-  [22, 'Música', '<circle cx="10" cy="24" r="5"/><rect x="14" y="3" width="3" height="21"/><path d="M17 3l10 6-10 3z"/>']
+  [22, 'Música', '<circle cx="10" cy="24" r="5"/><rect x="14" y="3" width="3" height="21"/><path d="M17 3l10 6-10 3z"/>'],
+  [23, 'TV', '<rect x="2" y="5" width="28" height="18" rx="2" stroke="currentColor" stroke-width="2.6" fill="none"/><rect x="10" y="26" width="12" height="2.6"/><path d="M13 10v8l7-4z"/>']
 ];
 window.deckIconSvg = (id, size = 30) => {
   const it = window.DECK_ICONS.find(x => x[0] === id);

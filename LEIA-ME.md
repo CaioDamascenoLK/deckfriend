@@ -41,6 +41,9 @@ Pra gerar o instalador `.exe`: `npm run dist`.
 - **Girar a tela**: escolha a orientação em Configurações, ou **segure o meio da barra de cima por 1,5 s** na própria tela pra girar 180°. Em pé vira 2x3.
 - Fechar a janela deixa o app na bandeja (perto do relógio). Pra sair, botão direito no ícone.
 
+### ShareVision
+Ação **ShareVision (tela na TV)**: um toque manda a tela do PC pra TV (ou para), usando o [ShareVision](https://github.com/CaioDamascenoLK/sharevision). Tem o ícone "TV" pra combinar.
+
 ### Idioma
 Em Configurações, **Idioma / Language**: português ou inglês (o app começa no idioma do Windows). As palavrinhas do deck ("voltar", "sair") também mudam.
 

@@ -17,6 +17,7 @@ The UNO has 2 KB of RAM and 32 KB of flash, so it can't store images or GIFs. Th
 
 **Actions**
 - Media and volume keys, keyboard shortcuts, type text, open programs/files/websites, run commands
+- **ShareVision**: one tap sends your PC screen to the TV (or stops), via [ShareVision](https://github.com/CaioDamascenoLK/sharevision)
 - **OBS Studio**: record, stream, switch scene, mute source, save replay. Buttons light up by themselves.
 - **Macros**: several actions in a row, with waits
 - Go to page / open folder, screen off/on, **touchpad mode**

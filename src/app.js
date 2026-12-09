@@ -659,7 +659,7 @@
   const SWATCHES = ['#19c3b1', '#1db954', '#5865f2', '#9146ff', '#007acc', '#ff0000', '#c81421', '#f58d00', '#ffd400', '#ff4fa3', '#ffffff', '#3a4650', '#1a1a1a'];
   const ACTIONS = [
     ['nada', 'Nada'], ['midia', 'Mídia e volume'], ['atalho', 'Atalho de teclado'], ['texto', 'Digitar um texto'],
-    ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'],
+    ['abrir', 'Abrir programa ou arquivo'], ['site', 'Abrir site'], ['comando', 'Rodar comando'], ['obs', 'OBS Studio'], ['sharevision', 'ShareVision (tela na TV)'],
     ['pagina', 'Ir para página'], ['pasta', 'Abrir pasta'], ['macro', 'Macro (várias ações em sequência)'], ['tela', 'Apagar / acender a tela'], ['touchpad', 'Modo touchpad (a tela vira mouse)']
   ];
   const STEP_TYPES = ACTIONS.filter(([v]) => !['nada', 'macro'].includes(v)).concat([['esperar', 'Esperar um tempo']]);
@@ -667,6 +667,7 @@
     const a = { type: v };
     if (v === 'midia') a.key = 'playpause';
     if (v === 'obs') a.op = 'gravar';
+    if (v === 'sharevision') a.op = 'alternar';
     if (v === 'pagina') a.page = (normalPages()[0] || [0])[0] + 1;
     if (v === 'pasta' && folders().length) a.folder = folders()[0][0];
     if (v === 'macro') a.steps = [];
@@ -674,6 +675,7 @@
     return a;
   }
   const MEDIA = [['playpause', 'Play / Pause'], ['next', 'Próxima faixa'], ['prev', 'Faixa anterior'], ['stop', 'Parar'], ['volup', 'Volume +'], ['voldown', 'Volume -'], ['mute', 'Mudo']];
+  const SV_OPS = [['alternar', 'Transmitir / parar (liga/desliga)'], ['transmitir', 'Transmitir pra TV'], ['parar', 'Parar a transmissão']];
   const OBS_OPS = [['gravar', 'Gravar (liga/desliga)'], ['live', 'Transmitir (liga/desliga)'], ['cena', 'Trocar de cena'], ['mutar', 'Mutar fonte de áudio'], ['replay', 'Salvar replay']];
 
   function field(label, input, hint) {
@@ -765,6 +767,11 @@
       if (a.op === 'mutar') ed.append(field('Nome da fonte de áudio (igual ao OBS)', obsNameInput(a, 'input', 'inputs')));
       if (!cfg.obs.enabled) ed.append(Object.assign(document.createElement('div'), { className: 'note warn', textContent: 'Ative a conexão com o OBS na aba Configurações.' }));
       else ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Botões do OBS acendem sozinhos quando está gravando, ao vivo, na cena certa ou mutado.' }));
+    }
+    if (a.type === 'sharevision') {
+      ed.append(field('O que fazer', select(SV_OPS, a.op, v => { a.op = v; save(); })));
+      ed.append(field('Nome da TV (opcional)', input(a.tv, v => { a.tv = v; save(); }, { spellcheck: false, placeholder: 'em branco = a última TV usada' })));
+      ed.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Precisa do ShareVision instalado no PC (github.com/CaioDamascenoLK/sharevision). Dica: use o ícone "TV".' }));
     }
     if (a.type === 'pagina') ed.append(field('Página', select(normalPages().map(([i]) => [String(i + 1), pageName(i)]), String(a.page || 1), v => { a.page = Number(v); save(); })));
     if (a.type === 'pasta') {
@@ -936,7 +943,7 @@
       actionFields(ed, a, changed, b);
     }
 
-    if (!['obs', 'nada', 'pagina', 'pasta', 'macro', 'tela', 'touchpad'].includes(a.type)) {
+    if (!['obs', 'sharevision', 'nada', 'pagina', 'pasta', 'macro', 'tela', 'touchpad'].includes(a.type)) {
       const rl = document.createElement('label');
       rl.className = 'check';
       const rc = document.createElement('input');
@@ -946,7 +953,7 @@
       rl.append(rc, ' Segurar repete (bom pra volume: segura e vai baixando)');
       ed.append(rl);
     }
-    if (!['obs', 'nada', 'pagina', 'pasta', 'tela', 'touchpad'].includes(a.type) && !b.repeat) {
+    if (!['obs', 'sharevision', 'nada', 'pagina', 'pasta', 'tela', 'touchpad'].includes(a.type) && !b.repeat) {
       const lbl = document.createElement('label');
       lbl.className = 'check';
       const cb = document.createElement('input');

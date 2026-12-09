@@ -338,6 +338,11 @@ async function doAction(a) {
       break;
     case 'esperar': await sleep(Math.max(0, Math.min(60000, Number(a.ms) || 0))); break;
     case 'obs': send('obs:do', a); await sleep(120); break;
+    case 'sharevision': {
+      const op = ['alternar', 'transmitir', 'parar'].includes(a.op) ? a.op : 'alternar';
+      await shell.openExternal('sharevision://' + op + (a.tv ? '?tv=' + encodeURIComponent(a.tv) : ''));
+      break;
+    }
     case 'macro': {
       for (const step of a.steps || []) {
         if (step.type === 'macro') continue; // macro dentro de macro, não
